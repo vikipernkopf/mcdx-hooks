@@ -7,7 +7,7 @@ from lxml import etree
 
 from conftest import SAMPLE, canonical, read_zip, regions_by_id
 from mcdx_regions import RepackError
-from mcdx_utils import MATH_NS, WS_NS
+from mcdx_utils import MATH_NS, WS_NS, parse_xml
 from mcdx_worksheet import Worksheet
 
 WORKSHEET = "mathcad/worksheet.xml"
@@ -136,6 +136,38 @@ def test_add_math_invalid_inserts_nothing():
     with pytest.raises(RepackError):
         ws.add_math("a := ((")
     assert len(ws.regions()) == 27 and not ws.dirty
+
+
+def test_add_text_changes_only_worksheet_and_adds_package(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.add_text("A new text region", after="11")
+    region = ws.region(rid)
+    assert region["text"] == "A new text region"
+    assert region["type"] == "text"
+    saved = _saved(ws, tmp_path)
+    original = read_zip(SAMPLE)
+    assert saved[WORKSHEET] != original[WORKSHEET]
+    assert saved["mathcad/header.xml"] == original["mathcad/header.xml"]
+    assert saved["mathcad/footer.xml"] == original["mathcad/footer.xml"]
+    # a FlowDocument XamlPackage was added and referenced by worksheet rels
+    xaml_entries = [n for n in saved if n.startswith("mathcad/xaml/FlowDocument")]
+    assert len(xaml_entries) == len([n for n in original if n.startswith("mathcad/xaml/FlowDocument")]) + 1
+    rels = parse_xml(saved["mathcad/_rels/worksheet.xml.rels"])
+    item_id = next(e.get("item-idref") for e in parse_xml(saved[WORKSHEET]).iter(f"{{{WS_NS}}}text")
+                   if e.get("is-text-block") == "true" and e.get("item-idref"))
+    assert any(r.get("Id") == item_id for r in rels)
+    # layout: directly after region 11
+    top, _parents = _layout(saved[WORKSHEET])
+    assert top[top.index("11") + 1] == rid
+    reopened = Worksheet.open(str(tmp_path / "out.mcdx"))
+    assert reopened.region(rid)["text"] == "A new text region"
+
+
+def test_add_text_at_end(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.add_text("Last text")
+    assert ws.regions()[-1]["region_id"] == rid
+    assert ws.regions()[-1]["text"] == "Last text"
 
 
 def test_delete_text_region_deletes_nested():

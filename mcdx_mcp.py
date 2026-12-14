@@ -27,7 +27,7 @@ from math_notation import mathml_to_string, string_to_mathml
 
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
-read_region / edit_math / edit_text / add_math / delete_region -> save_worksheet.
+read_region / edit_math / edit_text / add_math / add_text / delete_region -> save_worksheet.
 Header text: read_header / set_header_text / add_header_text.
 Footer text: read_footer / set_footer_text / add_footer_text.
 Math is written in a text notation (call notation_help); check_math validates a
@@ -95,6 +95,12 @@ class Edited(TypedDict):
 
 
 class Added(TypedDict):
+    region_id: str
+    region: RegionSummary
+    dirty: bool
+
+
+class AddedText(TypedDict):
     region_id: str
     region: RegionSummary
     dirty: bool
@@ -294,6 +300,15 @@ def add_footer_text(path: str, text: str) -> HeaderAdded:
     ws = _sheet(path)
     rid = _run(ws.add_footer_text, text)
     return {"region_id": rid, "path": _key(path), "regions": ws.footer_regions(), "dirty": ws.dirty}
+
+
+@server.tool(annotations=EDIT)
+def add_text(path: str, text: str, after: Optional[str] = None) -> AddedText:
+    """Add a new text region below region ``after`` (default: at the end).
+    Returns the new region's id."""
+    ws = _sheet(path)
+    rid = _run(ws.add_text, text, after)
+    return {"region_id": rid, "region": _summary(ws.region(rid)), "dirty": ws.dirty}
 
 
 @server.tool(annotations=EDIT)

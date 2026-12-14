@@ -193,6 +193,55 @@ class Worksheet:
         self._touch()
         return new_id
 
+    def add_text(self, text: str, after: Optional[str] = None) -> str:
+        """Add a text region below ``after`` (default: at the end). Returns its id."""
+        regions_el = self._root.find(_ws("regions"))
+        if regions_el is None:
+            regions_el = etree.SubElement(self._root, _ws("regions"))
+        if after is not None:
+            anchor = self._find(after)
+            while parent_region(anchor) is not None:
+                anchor = parent_region(anchor)
+        else:
+            anchor = regions_el[-1] if len(regions_el) else None
+        new_id = self._next_global_region_id()
+        n = self._next_xaml_number()
+        self._added[f"mathcad/xaml/FlowDocument{n}.XamlPackage"] = self._make_xaml_package(text)
+        item_id = "R" + uuid.uuid4().hex[:16]
+        self._add_flowdoc_relationship("worksheet", item_id,
+                                       f"/mathcad/xaml/FlowDocument{n}.XamlPackage")
+        region = etree.Element(_ws("region"))
+        region.set("region-id", new_id)
+        if anchor is not None:
+            top = float(anchor.get("top", "0")) + float(anchor.get("actualHeight", "0")) + NEW_REGION_GAP
+            left = anchor.get("left", "0")
+        else:
+            top, left = 0.0, "0"
+        region.set("width", "400")
+        region.set("actualWidth", "400")
+        region.set("actualHeight", NEW_REGION_HEIGHT)
+        region.set("top", repr(top))
+        region.set("left", left)
+        text_el = etree.SubElement(region, _ws("text"))
+        text_el.set("is-text-block", "true")
+        text_el.set("item-idref", item_id)
+        text_el.append(_make_xaml_flowdoc(text, self._default_flowdoc_attrs()))
+        if anchor is not None:
+            anchor.addnext(region)
+        else:
+            regions_el.append(region)
+        self._touch()
+        return new_id
+
+    def _default_flowdoc_attrs(self) -> Dict[str, str]:
+        return {
+            "FontFamily": "Tahoma", "FontStyle": "Normal", "FontWeight": "Normal",
+            "FontSize": "14.6666666666667", "Foreground": "#FF000000",
+            "Background": "#00FFFFFF", "TextAlignment": "Left",
+            "{http://www.w3.org/XML/1998/namespace}lang": "en-us",
+            "Typography.Variants": "Normal",
+        }
+
     def delete(self, rid: str) -> None:
         """Delete a region (and any regions nested inside it).
 
