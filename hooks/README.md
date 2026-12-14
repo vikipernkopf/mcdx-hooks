@@ -114,7 +114,7 @@ drive letter to it in `winecfg`).
 | `mcdx convert [DIR]` | Convert all `.mcdx` in a folder (default `MATHCAD_WORK_DIR`) to `.xml/` |
 | `mcdx convert FILE... --out DIR` | Convert specific files to `DIR` |
 | `mcdx watch [DIR]` | Foreground watcher: convert on each save (Ctrl-C to stop; needs `pyinotify`) |
-| `mathcad-final` | Export all to PDF and merge (in name order) |
+| `mathcad-final` | Export all to PDF and merge (in name order); also `mcdx batch-pdf` |
 | `mathcad-final --order mtime` | Merge in modification-time order |
 | `mathcad-final --only 'ch1*'` | Only files matching a glob |
 | `mathcad-final --force` | Re-export even if PDFs are up to date |

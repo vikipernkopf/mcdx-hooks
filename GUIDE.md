@@ -276,12 +276,44 @@ ids; `FileExistsError` for saving without `overwrite=True`.
 
 ```bash
 mcdx show input.mcdx                    # one line per region (math in text notation)
-mcdx stats path/to/worksheets/          # notation coverage report (--json)
+mcdx inspect input.mcdx [--json]        # regions + header/footer as text or full JSON dump
+mcdx stats path/to/worksheets/          # notation coverage report (--json, --fail-on-gaps)
+mcdx validate path/to/worksheets/ [--prime]   # validate worksheets; alias: check
 mcdx unpack input.mcdx outdir/          # worksheet.yaml + assets/
 mcdx repack outdir/ edited.mcdx         # --allow-fallback keeps original math on parse errors
-mcdx convert [PATH...] [--out DIR]      # convert .mcdx to .xml/<name>/{worksheet.yaml, worksheet.xml, assets/, meta.json}
+mcdx convert [PATH...] [--out DIR] [--json]  # convert .mcdx to .xml/<name>/{worksheet.yaml, worksheet.xml, assets/, meta.json}
 mcdx watch [PATH]                       # foreground watcher: convert saved .mcdx files (needs pyinotify)
+mcdx diff a.mcdx b.mcdx                 # content diff ignoring layout and region ids (exit 0 same, 1 different)
+
+# Editing (writes in place unless --out PATH is given)
+mcdx set-math FILE REGION EXPR [--out PATH]
+mcdx set-text FILE REGION TEXT [--out PATH]
+mcdx add-math FILE EXPR [--after ID] [--out PATH]
+mcdx move FILE REGION [--after ID | --before ID] [--top N] [--left N] [--out PATH]
+
+# Mathcad Prime integration (needs MCDX_WINE / WINEPREFIX / MCDX_PRIME_DIR and Prime running)
+mcdx export FILE [--pdf|--xps] [--out PATH] [--overwrite]
+mcdx reload FILE [--force]
+mcdx recalc FILE [--out PATH] [--overwrite]
+mcdx batch-pdf [DIR] [--out FILE] [--order name|mtime] [--only GLOB] [--force] [--no-convert] [--no-merge]
 ```
+
+- `mcdx validate FILE...` checks each `.mcdx` is readable and that every math
+  region round-trips through text notation; `--prime` additionally opens a
+  temporary copy in Mathcad Prime and fails if Prime rejects it or re-encodes
+  math differently. Exits 1 on any failure.
+- `mcdx stats --fail-on-gaps` exits 1 when any region fails round-trip or a
+  file cannot be read (useful in CI).
+- `mcdx set-math` / `set-text` / `add-math` / `move` are the CLI equivalents
+  of the MCP edit tools; errors (bad math, unknown region) exit 1 and leave the
+  file unchanged (writes are atomic).
+- `mcdx diff` compares region content (type + math/text, in document order)
+  plus header/footer text, ignoring layout coordinates and region ids.
+- `mcdx export` defaults to PDF next to the source; `--xps` exports XPS
+  directly. `mcdx reload` reloads the open worksheet in Prime. `mcdx recalc`
+  recalculates in Prime and optionally saves Prime's recalculated `.mcdx`.
+- `mcdx batch-pdf` delegates to `hooks/mathcad-final` with
+  `MATHCAD_WORK_DIR` set to DIR.
 
 `mcdx convert` with no path converts everything under `$MATHCAD_WORK_DIR`
 (default `~/Mathcad`) into `<dir>/.xml/<relative path>/`. `mcdx watch` watches
@@ -312,7 +344,7 @@ Separate from MCP; see `hooks/README.md` for full docs. Summary:
 - `mathcad-final` exports all `.mcdx` in the work folder via Mathcad → XPS →
   PDF (PyMuPDF) and merges them with `pdfunite`; options include
   `--order name|mtime`, `--only GLOB`, `--force`, `--out FILE`,
-  `--no-convert`, `--no-merge`.
+  `--no-convert`, `--no-merge`. The same is available as `mcdx batch-pdf`.
 
 ---
 

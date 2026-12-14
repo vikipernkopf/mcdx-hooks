@@ -49,9 +49,20 @@ pip install -e .                                           # installs the `mcdx`
 mcdx unpack 5.57.mcdx /tmp/out/      # -> /tmp/out/worksheet.yaml + /tmp/out/assets/
 mcdx repack /tmp/out/ /tmp/out.mcdx  # --allow-fallback: keep original math on parse errors
 mcdx show 5.57.mcdx                  # one line per region; also a git textconv
-mcdx stats 5.57.mcdx                 # notation coverage (--json)
-mcdx convert [PATH...] [--out DIR]   # convert .mcdx to .xml/<name>/{worksheet.yaml, worksheet.xml, assets/, meta.json}
+mcdx inspect 5.57.mcdx [--json]      # regions + header/footer (full JSON dump with --json)
+mcdx stats 5.57.mcdx                 # notation coverage (--json, --fail-on-gaps)
+mcdx convert [PATH...] [--out DIR] [--json]   # convert .mcdx to .xml/<name>/{worksheet.yaml, worksheet.xml, assets/, meta.json}
 mcdx watch [PATH]                    # foreground watcher: convert saved .mcdx files (pyinotify)
+mcdx validate PATH... [--prime]      # validate worksheets (alias: check); --prime verifies in Mathcad Prime
+mcdx diff a.mcdx b.mcdx              # content diff ignoring layout/region ids (exit 1 if different)
+mcdx set-math FILE REGION EXPR [--out PATH]       # edit math region in place
+mcdx set-text FILE REGION TEXT [--out PATH]       # edit text region in place
+mcdx add-math FILE EXPR [--after ID] [--out PATH] # add math region
+mcdx move FILE REGION [--after ID] [--before ID] [--top N] [--left N] [--out PATH]
+mcdx export FILE [--pdf|--xps] [--out PATH] [--overwrite]  # export via Mathcad Prime
+mcdx reload FILE [--force]           # reload open worksheet in Mathcad Prime
+mcdx recalc FILE [--out PATH] [--overwrite]      # recalculate in Mathcad Prime
+mcdx batch-pdf [DIR] [--out FILE] [--order name|mtime] [--only GLOB] [--force] [--no-convert] [--no-merge]
 python -m pytest                                          # single test: python -m pytest tests/test_notation.py -k region-16
 ```
 
@@ -63,13 +74,13 @@ python3 -c "from math_notation import string_to_mathml, mathml_to_string as m; p
 
 ## Architecture
 
-Three modules, flat layout:
+Flat layout:
 
 - `mcdx_utils.py` — Mathcad/OPC namespace map (`NS`, `WORKSHEET_NSMAP`, `MATH_NS`, `WS_NS`, `XAML_NS`), XML parse/serialize, ZIP extract/create.
 - `mcdx_regions.py` — region-level XML logic: `region_to_dict` (region → YAML dict), `dict_to_region` (dict → region, verbatim where unedited), `math_from_string`, `RepackError`, `worksheet_root` (namespace-safe root builder).
 - `mcdx_worksheet.py` — `Worksheet`: in-memory read/edit API (`open`, `regions`, `set_math`, `set_text`, `add_math`, `add_text`, `move`, `delete`, `save`) plus page-part helpers (`header_regions`/`set_header_text`/`add_header_text`, `footer_regions`/`set_footer_text`/`add_footer_text`). Holds ZIP entries in original order; unedited save returns the original bytes; per-region first-seen math kept in `_originals` for label transfer. Header/footer parts are parsed separately in `_part_roots` and only rewritten in `to_bytes` when modified. New text regions (body/header/footer) get a globally unique region id, a generated `mathcad/xaml/FlowDocumentN.XamlPackage` (paragraph text), a `flowDocument` relationship in `mathcad/_rels/<part>.xml.rels` matching `<text item-idref>`, and are placed below existing regions in that part.
 - `mcdx_xaml.py` — text of text regions. Prime keeps it in `mathcad/xaml/*.XamlPackage` (linked via `item-idref` → `worksheet.xml.rels`); the worksheet `FlowDocument` is an empty placeholder. Prime 12 uses the placeholder if it has content, so edits go there; reads need the package (`text_lookup`). New regions created by `mcdx_worksheet` write both the package and an inline `FlowDocument`.
-- `mcdx_cli.py` — the `mcdx` command (`unpack`, `repack`, `show`, `stats`, `convert`, `watch`); `mcdx_converter.main` delegates to it. `convert` writes the `.xml/<rel>/{worksheet.yaml, worksheet.xml, assets/, meta.json}` tree used by the hooks workflow; `watch` is a foreground pyinotify watcher (no systemd service).
+- `mcdx_cli.py` — the `mcdx` command (`unpack`, `repack`, `show`, `inspect`, `stats`, `convert`, `watch`, `validate`/`check`, `set-math`, `set-text`, `add-math`, `move`, `diff`, `export`, `reload`, `recalc`, `batch-pdf`); `mcdx_converter.main` delegates to it. `convert` writes the `.xml/<rel>/{worksheet.yaml, worksheet.xml, assets/, meta.json}` tree used by the hooks workflow; `watch` is a foreground pyinotify watcher (no systemd service). `validate --prime`, `export`, `reload`, `recalc` import `prime_check` lazily; `batch-pdf` delegates to `hooks/mathcad-final` with `MATHCAD_WORK_DIR` set.
 - `mcdx_mcp.py` — MCP server (`mcdx-mcp`, MCP Python SDK v2: `MCPServer`, `ToolError`; tools return `TypedDict`s so clients get structured output). Sessions: module-level `SESSIONS` dict keyed by absolute path. Tools: `open_worksheet`, `list_regions`, `read_region`, `edit_math`, `edit_text`, `add_math`, `add_text`, `move_region`, `delete_region`, `check_math`, `notation_help`, `save_worksheet`, `close_worksheet`, `list_open_worksheets`, `reopen_worksheet`, header/footer tools (`read_header`, `set_header_text`, `add_header_text`, `delete_header_region`, `read_footer`, `set_footer_text`, `add_footer_text`, `delete_footer_region`), and (when `prime_check` imports) `verify_in_prime`, `reload_in_prime`, `export_pdf`, `export_xps`, `recalculate_in_prime`. `verify_in_prime` compares math regions by document position because Prime renumbers region ids on save, and labels each difference `math` or `attributes`; `reload_in_prime` closes the open copy in Prime (refusing unsaved changes unless `force=true`) and reopens it from disk; `export_pdf`/`export_xps` export the current session bytes via Prime (XPS→PDF with PyMuPDF); `recalculate_in_prime` synchronizes in Prime and can save Prime's recalculated `.mcdx`. Tests drive it in-process with `mcp.Client(mcdx_mcp.server)` (anyio).
 - `mcdx_converter.py` — `unpack`/`repack` implementation (YAML ↔ package). Unpack extracts the whole ZIP into `assets/`, then reads only `mathcad/worksheet.xml` and turns each `<region>` into a YAML dict via `region_to_dict` (types: `math`, `text`, `plot`, `unknown`). Repack rebuilds `worksheet.xml` from YAML via `dict_to_region`, copies `assets/` verbatim and overwrites `mathcad/worksheet.xml` in the copy. Everything else in the package (results, settings, XAML FlowDocuments, rels) passes through untouched.
 - `math_notation.py` — bidirectional Mathcad MathML (`ml:` namespace) ↔ text notation, built around a dataclass AST (`Define`, `SymEval`, `Apply`, `Command`, `Eval`, …):

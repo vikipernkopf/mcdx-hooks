@@ -104,3 +104,115 @@ def test_convert_file_with_out(tmp_path, capsys):
     assert main(["convert", SAMPLE, "--out", str(out)]) == 0
     assert (out / "5.57" / "worksheet.yaml").is_file()
     assert main(["convert", str(tmp_path / "missing")]) == 1
+
+
+def test_convert_json_output(tmp_path, capsys):
+    work = tmp_path / "work"
+    work.mkdir()
+    shutil.copyfile(SAMPLE, work / "a.mcdx")
+    assert main(["convert", str(work), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["converted_count"] == 1
+    assert data["failed_count"] == 0
+    assert data["converted"][0]["dest"].endswith(".xml/a")
+
+
+def test_inspect_json(capsys):
+    assert main(["inspect", SAMPLE, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["regions"]) == 27
+    assert data["header"] and data["footer"]
+    assert data["regions"][0]["type"] == "text"
+
+
+def test_validate_ok_and_fail(tmp_path, capsys):
+    assert main(["validate", SAMPLE]) == 0
+    assert "OK" in capsys.readouterr().out
+    bad = _with_unknown_construct(tmp_path)
+    assert main(["check", bad]) == 1
+    assert "FAIL" in capsys.readouterr().out
+    missing = tmp_path / "missing.mcdx"
+    assert main(["validate", str(missing)]) == 1
+
+
+def test_stats_fail_on_gaps(tmp_path, capsys):
+    assert main(["stats", "--fail-on-gaps", SAMPLE]) == 0
+    capsys.readouterr()
+    bad = _with_unknown_construct(tmp_path)
+    assert main(["stats", "--fail-on-gaps", bad]) == 1
+
+
+def _copy_sample(tmp_path):
+    path = tmp_path / "edit.mcdx"
+    shutil.copyfile(SAMPLE, path)
+    return path
+
+
+def test_set_math_and_set_text(tmp_path, capsys):
+    path = _copy_sample(tmp_path)
+    assert main(["set-math", str(path), "11", "N := [[1], [2]]"]) == 0
+    assert Worksheet.open(str(path)).region("11")["math_string"] == "N := [[1], [2]]"
+    assert main(["set-text", str(path), "0", "Changed"]) == 0
+    assert Worksheet.open(str(path)).region("0")["text"] == "Changed"
+    out = tmp_path / "copy.mcdx"
+    assert main(["set-text", str(path), "0", "Copy", "--out", str(out)]) == 0
+    assert Worksheet.open(str(out)).region("0")["text"] == "Copy"
+    assert Worksheet.open(str(path)).region("0")["text"] == "Changed"
+
+
+def test_add_math_and_move(tmp_path, capsys):
+    path = _copy_sample(tmp_path)
+    assert main(["add-math", str(path), "z := 5", "--after", "11"]) == 0
+    out = capsys.readouterr().out
+    assert "added math region" in out
+    ws = Worksheet.open(str(path))
+    new = next(r for r in ws.regions() if r["type"] == "math" and r.get("math_string") == "z := 5")
+    assert main(["move", str(path), new["region_id"], "--top", "250", "--left", "40"]) == 0
+    assert float(Worksheet.open(str(path)).region(new["region_id"])["attributes"]["top"]) == 250
+
+
+def test_diff_same_and_changed(tmp_path, capsys):
+    copy = _copy_sample(tmp_path)
+    assert main(["diff", SAMPLE, str(copy)]) == 0
+    assert main(["set-math", str(copy), "11", "N := [[9], [9]]"]) == 0
+    capsys.readouterr()
+    assert main(["diff", SAMPLE, str(copy)]) == 1
+    out = capsys.readouterr().out
+    assert "-math: N := [[33.18], [0]]" in out
+    assert "+math: N := [[9], [9]]" in out
+
+
+def test_prime_commands_report_unavailable(monkeypatch, capsys):
+    class Stub:
+        @staticmethod
+        def prime_available():
+            return False
+
+    monkeypatch.setattr("mcdx_cli._prime_module", lambda: Stub)
+    assert main(["export", SAMPLE]) == 1
+    assert main(["reload", SAMPLE]) == 1
+    assert main(["recalc", SAMPLE]) == 1
+    assert "Mathcad Prime is not available" in capsys.readouterr().err
+
+
+def test_batch_pdf_delegates_to_hook(tmp_path, monkeypatch):
+    calls = {}
+
+    def fake_run(cmd, env=None):
+        class R:
+            returncode = 0
+        calls["cmd"] = cmd
+        calls["env"] = env
+        return R()
+
+    monkeypatch.setattr("mcdx_cli.subprocess.run", fake_run)
+    work = tmp_path / "work"
+    work.mkdir()
+    out = tmp_path / "out.pdf"
+    assert main(["batch-pdf", str(work), "--out", str(out), "--order", "mtime",
+                 "--only", "ch*", "--force", "--no-merge"]) == 0
+    assert calls["env"]["MATHCAD_WORK_DIR"] == str(work)
+    cmd = calls["cmd"]
+    assert cmd[0].endswith("hooks/mathcad-final")
+    for flag in ("--out", str(out), "--order", "mtime", "--only", "ch*", "--force", "--no-merge"):
+        assert flag in cmd
