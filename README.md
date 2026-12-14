@@ -1,5 +1,9 @@
 # MCDX Converter
 
+> **Fork additions:** this fork also contains the `hooks/` workflow
+> (automatic XML/YAML export on save, plus PDF export and merging) — see
+> [hooks/README.md](hooks/README.md).
+
 Convert Mathcad Prime `.mcdx` files into editable text and back again.
 
 Mathcad Prime stores worksheets in a ZIP-based OPC format with XML math expressions. This tool lets you **unpack** a `.mcdx` into a human-readable YAML representation, edit the math with any text editor, and **repack** it into a valid `.mcdx` that Mathcad Prime can open.
