@@ -144,6 +144,14 @@ class PrimeVerification(TypedDict):
     changed_by_prime: List[PrimeChange]
 
 
+class PrimeReload(TypedDict):
+    reloaded: bool
+    was_open: bool
+    modified: bool
+    error: Optional[str]
+    seconds: float
+
+
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
 EDIT = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
@@ -364,6 +372,19 @@ if prime_check is not None:
                         changes.append({"region_id": rid, "kind": kind, "ours": ours_text, "prime": prime_text})
         return {"loaded": result.loaded, "error": result.error, "seconds": round(result.seconds, 1),
                 "regions_checked": checked, "changed_by_prime": changes}
+
+    @server.tool(annotations=EDIT)
+    def reload_in_prime(path: str, force: bool = False) -> PrimeReload:
+        """Reload the worksheet from disk in the running Mathcad Prime window
+        (closes its open copy and reopens the file). Refuses if Prime reports
+        unsaved changes unless force=true, which discards them. Needs Mathcad
+        Prime (under Wine) running; takes a few seconds."""
+        if not prime_check.prime_available():
+            raise ToolError("Mathcad Prime is not available (see prime_check.py for configuration)")
+        result = prime_check.reload_in_prime(path, force=force)
+        return {"reloaded": result.reloaded, "was_open": result.was_open,
+                "modified": result.modified, "error": result.error,
+                "seconds": round(result.seconds, 1)}
 
 
 def main() -> None:

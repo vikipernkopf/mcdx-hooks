@@ -62,11 +62,24 @@ def prime_available() -> bool:
     return os.path.exists(_wine()) and os.path.isdir(_prefix()) and os.path.exists(_dotnet_exe())
 
 
+def _prime_install_dir() -> str:
+    """Linux path of Prime's install dir inside the prefix (from MCDX_PRIME_DIR)."""
+    win = os.environ.get("MCDX_PRIME_DIR", r"C:\Program Files\PTC\Mathcad Prime 12.0.0.1")
+    win = win.replace("/", "\\")
+    if len(win) >= 2 and win[1] == ":":
+        win = win[2:]
+    parts = [p for p in win.split("\\") if p]
+    return os.path.join(_prefix(), "drive_c", *parts)
+
+
 def build_harness() -> str:
     """Build the C# harness if needed; returns the DLL path."""
-    if not os.path.exists(HARNESS_DLL):
+    sources = [os.path.join(HARNESS_DIR, name) for name in ("Program.cs", "PrimeCheck.csproj")]
+    dll_mtime = os.path.getmtime(HARNESS_DLL) if os.path.exists(HARNESS_DLL) else -1
+    if any(os.path.getmtime(s) > dll_mtime for s in sources if os.path.exists(s)):
         subprocess.run(
-            ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q"],
+            ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q",
+             f"-p:PrimeDir={_prime_install_dir()}"],
             cwd=HARNESS_DIR, check=True, capture_output=True, text=True,
         )
     return HARNESS_DLL
@@ -153,6 +166,52 @@ def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str]
     return PrimeResult(
         bool(report.get("loaded")), bool(report.get("saved")), report.get("error"),
         report.get("stage", ""), resaved, seconds, log,
+    )
+
+
+@dataclass
+class ReloadResult:
+    reloaded: bool
+    was_open: bool
+    modified: bool
+    error: Optional[str]
+    stage: str
+    seconds: float
+    log: str
+
+
+def reload_in_prime(mcdx_path: str, force: bool = False, timeout: float = 120) -> ReloadResult:
+    """Reload an open worksheet from disk in the running Mathcad Prime.
+
+    If the worksheet is open, its in-memory copy is closed first. Unsaved
+    changes are refused unless ``force=True`` (then they are discarded).
+    """
+    dll = build_harness()
+    input_path = os.path.abspath(mcdx_path)
+    cmd = [_wine(), _dotnet_exe(), _winepath(dll), "reload", _winepath(input_path)]
+    if force:
+        cmd.append("force")
+    start = time.monotonic()
+    log = ""
+    report = None
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(cmd, env=_env(), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            log += f"timeout after {timeout}s\n{e.stdout or ''}{e.stderr or ''}"
+            return ReloadResult(False, False, False, "timeout", "timeout", time.monotonic() - start, log)
+        log += f"[attempt {attempt + 1}, exit {proc.returncode}]\n{proc.stdout}{proc.stderr}"
+        report = _parse_report(proc.stdout + proc.stderr)
+        if report is not None:
+            break
+        time.sleep(2)
+    seconds = time.monotonic() - start
+    if report is None:
+        return ReloadResult(False, False, False, "no result from harness", "harness", seconds, log)
+    return ReloadResult(
+        bool(report.get("reloaded")), bool(report.get("was_open")), bool(report.get("modified")),
+        report.get("error"), report.get("stage", ""), seconds, log,
     )
 
 
