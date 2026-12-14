@@ -42,8 +42,9 @@ async def test_tools_are_listed():
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
             "add_text", "move_region", "delete_region", "check_math", "notation_help",
-            "save_worksheet", "close_worksheet", "read_header", "set_header_text",
-            "add_header_text", "read_footer", "set_footer_text", "add_footer_text"} <= names
+            "save_worksheet", "close_worksheet", "list_open_worksheets", "reopen_worksheet",
+            "read_header", "set_header_text", "add_header_text", "read_footer", "set_footer_text",
+            "add_footer_text"} <= names
 
 
 async def test_open_list_read(sheet):
@@ -116,6 +117,29 @@ async def test_footer_read_and_edit(sheet, tmp_path):
     out = tmp_path / "out.mcdx"
     await call("save_worksheet", path=sheet, out_path=str(out))
     assert Worksheet.open(str(out)).footer_regions()[0]["text"] == "Footer text"
+
+
+async def test_list_open_and_reopen(sheet, tmp_path):
+    await call("open_worksheet", path=sheet)
+    listed = (await call("list_open_worksheets")).structured_content["worksheets"]
+    assert {"path": sheet, "regions": 27, "dirty": False} in listed
+    await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")
+    listed = (await call("list_open_worksheets")).structured_content["worksheets"]
+    assert {"path": sheet, "regions": 27, "dirty": True} in listed
+    refused = await call("reopen_worksheet", path=sheet)
+    assert refused.is_error and "unsaved" in _error_text(refused)
+    reopened = (await call("reopen_worksheet", path=sheet, discard=True)).structured_content
+    assert reopened["regions"] == 27 and reopened["dirty"] is False
+    region = (await call("read_region", path=sheet, region_id="11")).structured_content
+    assert region["math_string"] == "N := [[33.18], [0]]"
+    # an external edit on disk is picked up by reopening
+    ws = Worksheet.open(sheet)
+    ws.set_text("0", "changed on disk")
+    ws.save(sheet, overwrite=True)
+    reopened = (await call("reopen_worksheet", path=sheet)).structured_content
+    assert reopened["regions"] == 27
+    region = (await call("read_region", path=sheet, region_id="0")).structured_content
+    assert region["text"] == "changed on disk"
 
 
 async def test_move_region(sheet):

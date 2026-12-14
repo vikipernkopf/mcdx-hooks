@@ -125,6 +125,16 @@ class Closed(TypedDict):
     closed: str
 
 
+class OpenSession(TypedDict):
+    path: str
+    regions: int
+    dirty: bool
+
+
+class OpenSessionList(TypedDict):
+    worksheets: List[OpenSession]
+
+
 class HeaderRegion(TypedDict):
     region_id: str
     text: str
@@ -226,6 +236,16 @@ def list_regions(path: str) -> RegionList:
     text notation, or plain text)."""
     ws = _sheet(path)
     return {"regions": [_summary(r) for r in ws.regions()]}
+
+
+@server.tool(annotations=READ_ONLY)
+def list_open_worksheets() -> OpenSessionList:
+    """List worksheets currently held in memory by this server (path, region
+    count, whether they have unsaved edits)."""
+    return {"worksheets": [
+        {"path": path, "regions": len(ws.regions()), "dirty": ws.dirty}
+        for path, ws in SESSIONS.items()
+    ]}
 
 
 @server.tool(annotations=READ_ONLY)
@@ -365,6 +385,20 @@ def save_worksheet(path: str, out_path: Optional[str] = None, overwrite: bool = 
     target = _key(out_path) if out_path else None
     saved = _run(ws.save, target, overwrite)
     return {"saved_to": saved}
+
+
+@server.tool(annotations=EDIT)
+def reopen_worksheet(path: str, discard: bool = False) -> Opened:
+    """Forget the cached in-memory copy of a worksheet and load it again from
+    disk (e.g. after Mathcad or another tool changed the file). Refuses if the
+    cached copy has unsaved edits unless discard=true."""
+    key = _key(path)
+    existing = SESSIONS.get(key)
+    if existing is not None and existing.dirty and not discard:
+        raise ToolError(f"{key} has unsaved changes; save_worksheet first or pass discard=true")
+    SESSIONS.pop(key, None)
+    ws = _sheet(key)
+    return {"path": key, "regions": len(ws.regions()), "dirty": ws.dirty}
 
 
 @server.tool(annotations=READ_ONLY)
