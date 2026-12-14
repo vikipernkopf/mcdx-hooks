@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Convert every .mcdx in the work folder to PDF and merge them into one PDF.
+#
+# Mathcad's direct PDF export needs a Windows PDF printer, which this Wine
+# prefix doesn't have. Instead Mathcad exports XPS (same fixed layout) through
+# COM automation and we convert XPS -> PDF with PyMuPDF on the Linux side.
+#
+# Mathcad's COM automation only works when it can attach to a GUI-launched
+# Mathcad window, so the script starts Mathcad itself when needed.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/config.sh"
+
+usage() {
+  cat <<EOF
+Usage: mathcad-final [options]
+
+Converts all .mcdx files in $MATHCAD_WORK_DIR to PDF (Mathcad COM export
+to XPS, then XPS -> PDF) and merges them, in order, into one combined PDF.
+
+Options:
+  --order name|mtime   Order of worksheets in the merged PDF (default: name)
+  --only GLOB          Only include files whose name matches GLOB (e.g. 'ch1*')
+  --force              Re-export PDFs even if they are newer than the .mcdx
+  --out FILE           Output path for the combined PDF
+  --no-convert         Only merge the PDFs that already exist
+  --no-merge           Only export the PDFs, do not merge
+  -h, --help           Show this help
+
+Environment:
+  MATHCAD_WORK_DIR     Folder with the .mcdx files (default: ~/Mathcad)
+EOF
+}
+
+FORCE=0
+ORDER=name
+OUT=""
+MERGE_ONLY=0
+CONVERT_ONLY=0
+ONLY=""
+while (($#)); do
+  case "$1" in
+    --force) FORCE=1 ;;
+    --order) ORDER="${2:?missing value}"; shift ;;
+    --only) ONLY="${2:?missing value}"; shift ;;
+    --out) OUT="${2:?missing value}"; shift ;;
+    --no-convert) MERGE_ONLY=1 ;;
+    --no-merge) CONVERT_ONLY=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$ORDER" in name|mtime) ;; *) echo "--order must be name or mtime" >&2; exit 2 ;; esac
+
+if [[ ! -d "$MATHCAD_WORK_DIR" ]]; then
+  echo "Work folder does not exist: $MATHCAD_WORK_DIR" >&2
+  exit 1
+fi
+if [[ ! -x "$MATHCAD_WINE" ]]; then
+  echo "Wine runner not found: $MATHCAD_WINE" >&2
+  exit 1
+fi
+mkdir -p "$MATHCAD_PDF_DIR"
+
+# Windows path (Wine maps / to Z:)
+winpath() { printf 'Z:%s' "${1//\//\\}"; }
+
+# Collect .mcdx files (hidden folders such as .xml/.pdf are skipped).
+mapfile -t FILES < <(
+  if [[ "$ORDER" == mtime ]]; then
+    find "$MATHCAD_WORK_DIR" -type f -iname '*.mcdx' -not -path '*/.*' -printf '%T@ %p\0' |
+      sort -z -n | tr '\0' '\n' | cut -d' ' -f2-
+  else
+    find "$MATHCAD_WORK_DIR" -type f -iname '*.mcdx' -not -path '*/.*' | sort
+  fi
+)
+if [[ -n "$ONLY" ]]; then
+  filtered=()
+  for f in "${FILES[@]}"; do [[ "$(basename "$f")" == $ONLY ]] && filtered+=("$f"); done
+  FILES=("${filtered[@]}")
+fi
+if ((${#FILES[@]} == 0)); then
+  echo "No .mcdx files found in $MATHCAD_WORK_DIR" >&2
+  exit 1
+fi
+
+FAILS=0
+PDFS=()
+if ((!MERGE_ONLY)); then
+  export WINEPREFIX="$MATHCAD_PREFIX"
+  export WINEDEBUG=-all
+  export PYTHONPATH="$HERE/.pylibs${PYTHONPATH:+:$PYTHONPATH}"
+  XPS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mathcad-xps.XXXXXX")"
+  MANIFEST="$XPS_TMP/manifest.txt"
+  trap 'rm -rf "$XPS_TMP"' EXIT
+  : > "$MANIFEST"
+
+  # Which files need exporting?
+  NEED=()
+  for f in "${FILES[@]}"; do
+    rel="${f#"$MATHCAD_WORK_DIR"/}"
+    pdf="$MATHCAD_PDF_DIR/${rel%.*}.pdf"
+    if ((!FORCE)) && [[ -f "$pdf" && "$pdf" -nt "$f" ]]; then
+      echo "up to date: $rel"
+      PDFS+=("$pdf")
+    else
+      NEED+=("$f")
+      xps="$XPS_TMP/${rel%.*}.xps"
+      mkdir -p "$(dirname "$xps")"
+      printf '%s|%s\n' "$(winpath "$f")" "$(winpath "$xps")" >> "$MANIFEST"
+    fi
+  done
+
+  if ((${#NEED[@]} > 0)); then
+    MC_WAS_RUNNING=0
+    if pgrep -f 'MathcadPrime\.exe' >/dev/null 2>&1; then
+      MC_WAS_RUNNING=1
+      echo "using running Mathcad instance"
+    else
+      echo "starting Mathcad..."
+      ( cd "$MATHCAD_INSTALL_DIR" && setsid nohup "$MATHCAD_WINE" MathcadPrime.exe >/dev/null 2>&1 & )
+      ready=0
+      for i in $(seq 1 300); do
+        if DISPLAY="${DISPLAY:-:0}" xwininfo -root -tree 2>/dev/null | grep -q 'PTC Mathcad Prime'; then
+          ready=1; break
+        fi
+        if ((i % 15 == 0)); then
+          echo "  waiting for Mathcad window (${i}s)..."
+          if ! pgrep -f 'MathcadPrime\.exe' >/dev/null 2>&1; then
+            echo "  Mathcad process exited during startup." >&2
+            break
+          fi
+        fi
+        sleep 1
+      done
+      if ((ready == 0)); then
+        echo "Mathcad did not start within 300 s." >&2
+        "$(dirname "$MATHCAD_WINE")/wineserver" -k 2>/dev/null
+        exit 1
+      fi
+      sleep 5 # let the COM server settle
+    fi
+
+    KEEP=""
+    ((MC_WAS_RUNNING)) && KEEP="keepopen"
+    echo "exporting ${#NEED[@]} worksheet(s)..."
+    timeout 900 "$MATHCAD_WINE" cscript //nologo "$(winpath "$HERE/export_all.vbs")" \
+      "$(winpath "$MANIFEST")" $KEEP
+    rc=$?
+
+    if ((!MC_WAS_RUNNING)); then
+      for _ in $(seq 1 30); do
+        pgrep -f 'MathcadPrime\.exe' >/dev/null 2>&1 || break
+        sleep 1
+      done
+      if pgrep -f 'MathcadPrime\.exe' >/dev/null 2>&1; then
+        "$(dirname "$MATHCAD_WINE")/wineserver" -k 2>/dev/null
+      fi
+    fi
+
+    for f in "${NEED[@]}"; do
+      rel="${f#"$MATHCAD_WORK_DIR"/}"
+      pdf="$MATHCAD_PDF_DIR/${rel%.*}.pdf"
+      xps="$XPS_TMP/${rel%.*}.xps"
+      if [[ ! -s "$xps" ]]; then
+        echo "  FAILED (no XPS, Mathcad exit $rc): $rel" >&2
+        FAILS=$((FAILS + 1))
+        continue
+      fi
+      if ! python3 "$HERE/xps_to_pdf.py" "$xps" "$pdf"; then
+        echo "  FAILED (XPS -> PDF): $rel" >&2
+        FAILS=$((FAILS + 1))
+        continue
+      fi
+      echo "  pdf: $rel"
+      PDFS+=("$pdf")
+    done
+  fi
+else
+  for f in "${FILES[@]}"; do
+    rel="${f#"$MATHCAD_WORK_DIR"/}"
+    pdf="$MATHCAD_PDF_DIR/${rel%.*}.pdf"
+    [[ -f "$pdf" ]] && PDFS+=("$pdf")
+  done
+fi
+
+if ((CONVERT_ONLY)); then
+  ((FAILS == 0)) && echo "PDF export done." || { echo "$FAILS file(s) failed." >&2; exit 1; }
+  exit 0
+fi
+if ((${#PDFS[@]} == 0)); then
+  echo "No PDFs to merge." >&2
+  exit 1
+fi
+if ! command -v pdfunite >/dev/null; then
+  echo "pdfunite not found (install poppler-utils)." >&2
+  exit 1
+fi
+
+if [[ -z "$OUT" ]]; then
+  OUT="$MATHCAD_WORK_DIR/combined-$(date +%Y%m%d-%H%M%S).pdf"
+fi
+mkdir -p "$(dirname "$OUT")"
+pdfunite "${PDFS[@]}" "$OUT"
+echo "Combined ${#PDFS[@]} PDF(s) -> $OUT"
+if ((FAILS > 0)); then
+  echo "$FAILS file(s) failed to export and are missing from the combined PDF." >&2
+  exit 1
+fi
