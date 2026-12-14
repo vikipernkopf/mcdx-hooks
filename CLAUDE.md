@@ -25,11 +25,11 @@ fork-only tools:
   (`verify_in_prime`, `reload_in_prime`).
 
 **Licensing:** the repository as a whole is AGPL-3.0 (`LICENSE`). The
-upstream converter code remains MIT; the attribution and MIT text are in
-`THIRD_PARTY_NOTICES.md`. When merging upstream changes, keep `LICENSE` as
-AGPL-3.0 and preserve `THIRD_PARTY_NOTICES.md`; if upstream adds its own
-`LICENSE` file, store it alongside as `LICENSE-MIT` (or update the notice)
-rather than overwriting the AGPL license.
+upstream converter code remains MIT (`LICENSE-MIT`, Copyright (c) 2026
+Laurenz Pühringer); the attribution is in `THIRD_PARTY_NOTICES.md`. When
+merging upstream changes, keep `LICENSE` as AGPL-3.0 and `LICENSE-MIT` as the
+upstream MIT license (resolve any `LICENSE` add/add conflict by keeping ours)
+and preserve `THIRD_PARTY_NOTICES.md`.
 
 **Branches:** `main` is the stable, working version (pushed to GitHub);
 `dev` is for experimental work (local worktree `~/Apps/mcdx-hooks-dev`).
