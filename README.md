@@ -1,7 +1,7 @@
 # MCDX Converter
 
 > **Fork additions:** this fork also contains the `hooks/` workflow
-> (automatic XML/YAML export on save, plus PDF export and merging) — see
+> (CLI XML/YAML conversion, plus PDF export and merging) — see
 > [hooks/README.md](hooks/README.md).
 
 Convert Mathcad Prime `.mcdx` files into editable text and back again.

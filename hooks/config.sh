@@ -1,7 +1,7 @@
 # Shared configuration for the Mathcad workflow scripts.
 # Override any value by exporting it before calling a command.
 
-# Folder where you keep your .mcdx worksheets (watched for saves).
+# Folder where you keep your .mcdx worksheets (default for mcdx convert/watch).
 export MATHCAD_WORK_DIR="${MATHCAD_WORK_DIR:-$HOME/Mathcad}"
 
 # MCXD-Converter checkout (mcdx -> YAML/XML).

@@ -4,14 +4,22 @@
     mcdx repack  dir/ sheet.mcdx          and back (--allow-fallback, see README)
     mcdx show    sheet.mcdx               one line per region, readable
     mcdx stats   PATH... [--json]         notation coverage over worksheets
+    mcdx convert [PATH...] [--out DIR]    convert .mcdx files to XML/YAML trees
+    mcdx watch   [PATH]                   watch a folder and convert saves (foreground)
 """
 
 import argparse
 import collections
+import contextlib
 import copy
+import hashlib
+import io
 import json
 import os
+import shutil
 import sys
+import tempfile
+import time
 import zipfile
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +30,197 @@ from mcdx_regions import math_from_string
 from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
 from math_notation import mathml_to_string
+
+DEFAULT_DEBOUNCE_SECONDS = 1.5
+
+
+def _default_work_dir() -> str:
+    return os.path.expanduser(os.environ.get("MATHCAD_WORK_DIR") or "~/Mathcad")
+
+
+def _iter_mcdx(base_dir: str) -> List[str]:
+    found = []
+    for root, dirs, files in os.walk(base_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if name.lower().endswith(".mcdx"):
+                found.append(os.path.join(root, name))
+    return found
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def convert_mcdx_to_dir(mcdx_path: str, dest_dir: str) -> str:
+    """Convert one .mcdx into ``dest_dir`` (worksheet.yaml, worksheet.xml,
+    assets/, meta.json) atomically. Returns ``dest_dir``."""
+    mcdx_path = os.path.abspath(mcdx_path)
+    dest_dir = os.path.abspath(dest_dir)
+    os.makedirs(os.path.dirname(dest_dir), exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".tmp-", dir=os.path.dirname(dest_dir))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = cmd_unpack(argparse.Namespace(input=mcdx_path, output=tmp))
+        if rc != 0:
+            raise RuntimeError(f"could not unpack {mcdx_path}")
+        with zipfile.ZipFile(mcdx_path) as z, z.open("mathcad/worksheet.xml") as src, \
+                open(os.path.join(tmp, "worksheet.xml"), "wb") as out:
+            shutil.copyfileobj(src, out)
+        meta = {
+            "source": mcdx_path,
+            "mtime": os.path.getmtime(mcdx_path),
+            "sha256": _sha256(mcdx_path),
+            "converted_at": time.time(),
+        }
+        with open(os.path.join(tmp, "meta.json"), "w") as f:
+            json.dump(meta, f, indent=2)
+        if os.path.exists(dest_dir):
+            shutil.rmtree(dest_dir)
+        os.replace(tmp, dest_dir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return dest_dir
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    paths = args.paths or [_default_work_dir()]
+    out_opt = os.path.abspath(os.path.expanduser(args.out)) if args.out else None
+    failures = 0
+    converted = 0
+    for raw in paths:
+        path = os.path.abspath(os.path.expanduser(raw))
+        if not os.path.exists(path):
+            print(f"Error: path not found: {raw}", file=sys.stderr)
+            failures += 1
+            continue
+        if os.path.isdir(path):
+            base = path
+            out_dir = out_opt or os.path.join(base, ".xml")
+            files = _iter_mcdx(base)
+        else:
+            base = os.path.dirname(path)
+            out_dir = out_opt or os.path.join(base, ".xml")
+            files = [path]
+        for mcdx in files:
+            rel = os.path.relpath(mcdx, base)
+            dest = os.path.join(out_dir, os.path.splitext(rel)[0])
+            try:
+                convert_mcdx_to_dir(mcdx, dest)
+            except Exception as e:  # noqa: BLE001
+                print(f"Error: {mcdx}: {e}", file=sys.stderr)
+                failures += 1
+                continue
+            converted += 1
+            print(f"converted {mcdx} -> {dest}")
+    if converted == 0 and failures == 0:
+        print("No .mcdx files found.")
+    return 1 if failures else 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    try:
+        import pyinotify
+    except ImportError:
+        print("Error: pyinotify is required for 'mcdx watch' (pip install pyinotify)", file=sys.stderr)
+        return 1
+    import queue
+    import threading
+
+    work_dir = os.path.abspath(os.path.expanduser(args.path or _default_work_dir()))
+    if not os.path.isdir(work_dir):
+        print(f"Error: directory not found: {work_dir}", file=sys.stderr)
+        return 1
+    out_dir = os.path.abspath(os.path.expanduser(args.out)) if args.out else os.path.join(work_dir, ".xml")
+
+    def log(msg: str) -> None:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}", flush=True)
+
+    last_hash: Dict[str, str] = {}
+    lock = threading.Lock()
+    stop_event = threading.Event()
+    pending: Dict[str, float] = {}
+    work_q: "queue.Queue[str]" = queue.Queue()
+
+    def convert_file(path: str) -> None:
+        path = os.path.abspath(path)
+        if not path.lower().endswith(".mcdx") or not os.path.isfile(path):
+            return
+        rel = os.path.relpath(path, work_dir)
+        if any(part.startswith(".") for part in rel.split(os.sep)):
+            return
+        try:
+            digest = _sha256(path)
+        except OSError as e:
+            log(f"skip {rel}: {e}")
+            return
+        with lock:
+            if last_hash.get(path) == digest:
+                log(f"unchanged, skip {rel}")
+                return
+        dest = os.path.join(out_dir, os.path.splitext(rel)[0])
+        try:
+            convert_mcdx_to_dir(path, dest)
+        except Exception as e:  # noqa: BLE001
+            log(f"FAILED {rel}: {e}")
+            return
+        with lock:
+            last_hash[path] = digest
+        log(f"converted {rel} -> {os.path.relpath(dest, work_dir)}")
+
+    def worker() -> None:
+        while not stop_event.is_set():
+            try:
+                path = work_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            while True:
+                due = pending.get(path)
+                if due is None:
+                    break
+                remaining = due - time.time()
+                if remaining <= 0:
+                    pending.pop(path, None)
+                    break
+                stop_event.wait(min(remaining, 0.5))
+            convert_file(path)
+
+    def submit(path: str) -> None:
+        pending[path] = time.time() + args.debounce
+        work_q.put(path)
+
+    class Handler(pyinotify.ProcessEvent):
+        def process_IN_CLOSE_WRITE(self, event):
+            submit(event.pathname)
+
+        def process_IN_MOVED_TO(self, event):
+            submit(event.pathname)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    if not args.no_initial:
+        for mcdx in _iter_mcdx(work_dir):
+            convert_file(mcdx)
+
+    wm = pyinotify.WatchManager()
+    notifier = pyinotify.Notifier(wm, Handler())
+    mask = pyinotify.IN_CLOSE_WRITE | pyinotify.IN_MOVED_TO
+    wm.add_watch(work_dir, mask, rec=True, auto_add=True,
+                 exclude_filter=lambda p: os.path.basename(p).startswith("."))
+    log(f"watching {work_dir} (xml -> {out_dir})")
+    try:
+        notifier.loop()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        thread.join(timeout=2)
+    return 0
 
 
 def _one_line(s: str) -> str:
@@ -160,6 +359,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("paths", nargs="+", help=".mcdx files or directories (searched recursively)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("convert", help="convert .mcdx files to worksheet.yaml + worksheet.xml trees")
+    p.add_argument("paths", nargs="*",
+                   help=".mcdx files or directories (default: $MATHCAD_WORK_DIR or ~/Mathcad)")
+    p.add_argument("--out", help="output directory (default: <input dir>/.xml)")
+    p.set_defaults(func=cmd_convert)
+
+    p = sub.add_parser("watch", help="watch a folder and convert saved .mcdx files to XML/YAML (foreground)")
+    p.add_argument("path", nargs="?", help="directory to watch (default: $MATHCAD_WORK_DIR or ~/Mathcad)")
+    p.add_argument("--out", help="output directory (default: <path>/.xml)")
+    p.add_argument("--debounce", type=float, default=DEFAULT_DEBOUNCE_SECONDS,
+                   help=f"seconds to wait after a write before converting (default {DEFAULT_DEBOUNCE_SECONDS})")
+    p.add_argument("--no-initial", action="store_true", help="do not convert existing files at startup")
+    p.set_defaults(func=cmd_watch)
     return parser
 
 

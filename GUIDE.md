@@ -279,7 +279,15 @@ mcdx show input.mcdx                    # one line per region (math in text nota
 mcdx stats path/to/worksheets/          # notation coverage report (--json)
 mcdx unpack input.mcdx outdir/          # worksheet.yaml + assets/
 mcdx repack outdir/ edited.mcdx         # --allow-fallback keeps original math on parse errors
+mcdx convert [PATH...] [--out DIR]      # convert .mcdx to .xml/<name>/{worksheet.yaml, worksheet.xml, assets/, meta.json}
+mcdx watch [PATH]                       # foreground watcher: convert saved .mcdx files (needs pyinotify)
 ```
+
+`mcdx convert` with no path converts everything under `$MATHCAD_WORK_DIR`
+(default `~/Mathcad`) into `<dir>/.xml/<relative path>/`. `mcdx watch` watches
+recursively (`IN_CLOSE_WRITE`), debounces (`--debounce`, default 1.5 s), skips
+unchanged hashes, and has `--no-initial` to skip existing files at startup.
+There is no background service; run `mcdx watch` in a terminal when needed.
 
 `show` also works as a git textconv so `git diff` shows math changes instead
 of "binary files differ":
@@ -295,11 +303,12 @@ echo "*.mcdx diff=mcdx" >> .gitattributes
 
 Separate from MCP; see `hooks/README.md` for full docs. Summary:
 
-- `hooks/mcdx_watch.py` watches `~/Mathcad` (configurable) and on every save
-  converts each `.mcdx` into `~/Mathcad/.xml/<name>/worksheet.yaml` (+ raw
-  `worksheet.xml`, `assets/`, `meta.json`). Runs as systemd user service
-  `mathcad-watch.service`.
-- `mathcad-xml [FILE...]` converts now.
+- XML/YAML conversion is done with the CLI: `mcdx convert` (one-shot) or
+  `mcdx watch` (foreground watcher, Ctrl-C to stop). Each `.mcdx` becomes
+  `<dir>/.xml/<name>/worksheet.yaml` (+ raw `worksheet.xml`, `assets/`,
+  `meta.json`). There is no automatic background service.
+- `mathcad-xml [FILE...]` is a thin wrapper around `mcdx convert` for the
+  configured work folder.
 - `mathcad-final` exports all `.mcdx` in the work folder via Mathcad → XPS →
   PDF (PyMuPDF) and merges them with `pdfunite`; options include
   `--order name|mtime`, `--only GLOB`, `--force`, `--out FILE`,

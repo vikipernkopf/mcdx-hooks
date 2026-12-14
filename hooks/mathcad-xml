@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Convert .mcdx files to XML/YAML right now (normally done automatically on save).
+# Convert .mcdx files to XML/YAML now using the mcdx CLI.
 #   mathcad-xml            convert all .mcdx in the work folder
 #   mathcad-xml FILE...    convert specific files
 set -euo pipefail
@@ -7,10 +7,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/config.sh"
 
+CLI="$HERE/../mcdx_cli.py"
 if (($#)); then
   for f in "$@"; do
-    python3 "$HERE/mcdx_watch.py" --convert "$f"
+    python3 "$CLI" convert --out "$MATHCAD_XML_DIR" "$f"
   done
 else
-  python3 "$HERE/mcdx_watch.py" --all
+  python3 "$CLI" convert --out "$MATHCAD_XML_DIR" "$MATHCAD_WORK_DIR"
 fi

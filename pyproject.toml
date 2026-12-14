@@ -13,6 +13,7 @@ dependencies = ["lxml>=4.9", "PyYAML>=6.0"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 mcp = ["mcp>=2.3"]
+watch = ["pyinotify"]
 
 [project.scripts]
 mcdx = "mcdx_cli:main_entry"

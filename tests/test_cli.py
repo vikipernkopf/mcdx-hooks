@@ -1,6 +1,7 @@
 """Tests for the mcdx command line (mcdx_cli)."""
 
 import json
+import shutil
 import zipfile
 
 from lxml import etree
@@ -76,3 +77,30 @@ def test_cli_bad_file_exits_1(tmp_path, capsys):
     assert main(["show", str(bad)]) == 1
     assert "not a Mathcad Prime" in capsys.readouterr().err
     assert main(["show", str(tmp_path / "missing.mcdx")]) == 1
+
+
+def test_convert_directory_creates_xml_tree(tmp_path, capsys):
+    import json
+
+    work = tmp_path / "work"
+    (work / "sub").mkdir(parents=True)
+    shutil.copyfile(SAMPLE, work / "a.mcdx")
+    shutil.copyfile(SAMPLE, work / "sub" / "b.mcdx")
+    assert main(["convert", str(work)]) == 0
+    capsys.readouterr()
+    out = work / ".xml"
+    for rel in ("a", "sub/b"):
+        dest = out / rel
+        assert (dest / "worksheet.yaml").is_file()
+        assert (dest / "worksheet.xml").is_file()
+        assert (dest / "assets" / "mathcad" / "worksheet.xml").is_file()
+        meta = json.loads((dest / "meta.json").read_text())
+        assert meta["source"].endswith(".mcdx")
+        assert len(meta["sha256"]) == 64
+
+
+def test_convert_file_with_out(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert main(["convert", SAMPLE, "--out", str(out)]) == 0
+    assert (out / "5.57" / "worksheet.yaml").is_file()
+    assert main(["convert", str(tmp_path / "missing")]) == 1
