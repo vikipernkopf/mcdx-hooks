@@ -77,6 +77,7 @@ class Worksheet:
         self._entry_names = {info.filename for info, _ in entries}
         self._overrides: Dict[str, bytes] = {}
         self._added: Dict[str, bytes] = {}
+        self._removed: set = set()
         self._max_id = max((int(r.get("region-id")) for r in all_regions(root)
                             if (r.get("region-id") or "").isdigit()), default=-1)
         self._modified = False  # tree differs from the file that was opened
@@ -393,6 +394,8 @@ class Worksheet:
         return max(nums, default=-1) + 1
 
     def _file_bytes(self, name: str) -> Optional[bytes]:
+        if name in self._removed:
+            return None
         if name in self._overrides:
             return self._overrides[name]
         if name in self._added:
@@ -401,6 +404,13 @@ class Worksheet:
             if info.filename == name:
                 return data
         return None
+
+    def _remove_file(self, name: str) -> None:
+        if name in self._added:
+            del self._added[name]
+        elif name in self._entry_names:
+            self._removed.add(name)
+        self._overrides.pop(name, None)
 
     def _template_xaml_package(self) -> Optional[bytes]:
         for name in list(self._entry_names) + list(self._added):
@@ -526,11 +536,51 @@ class Worksheet:
         """Add a text region to the page footer and return its id."""
         return self._add_part_text("footer", text)
 
+    def _delete_part_region(self, part: str, region_id: str) -> None:
+        root = self._part_roots.get(part)
+        if root is None:
+            raise ValueError(f"this file has no {part} part")
+        region = next((r for r in self._part_text_regions(part)
+                       if r.get("region-id") == str(region_id)), None)
+        if region is None:
+            raise KeyError(f"no {part} text region with id {region_id!r}")
+        text_el = region.find(_ws("text"))
+        item_id = text_el.get("item-idref") if text_el is not None else None
+        region.getparent().remove(region)
+        if item_id:
+            rels_name = f"mathcad/_rels/{part}.xml.rels"
+            data = self._file_bytes(rels_name)
+            if data is not None:
+                rels = parse_xml(data)
+                for rel in list(rels):
+                    if rel.get("Id") == item_id:
+                        target = (rel.get("Target") or "").lstrip("/")
+                        rels.remove(rel)
+                        if target:
+                            self._remove_file(target)
+                        break
+                rels_xml = etree.tostring(rels, xml_declaration=True, encoding="UTF-8")
+                if rels_name in self._entry_names:
+                    self._overrides[rels_name] = rels_xml
+                else:
+                    self._added[rels_name] = rels_xml
+        self._part_modified[part] = True
+        self.dirty = True
+
+    def delete_header_region(self, region_id: str) -> None:
+        """Delete a text region from the page header (with its XAML package)."""
+        self._delete_part_region("header", region_id)
+
+    def delete_footer_region(self, region_id: str) -> None:
+        """Delete a text region from the page footer (with its XAML package)."""
+        self._delete_part_region("footer", region_id)
+
     # -- saving -----------------------------------------------------------
 
     def to_bytes(self) -> bytes:
         """The .mcdx file as bytes."""
-        if not (self._modified or any(self._part_modified.values()) or self._overrides or self._added):
+        if not (self._modified or any(self._part_modified.values()) or self._overrides
+                or self._added or self._removed):
             return self._data
         overrides = dict(self._overrides)
         if self._modified:
@@ -542,9 +592,11 @@ class Worksheet:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             for info, data in self._entries:
+                if info.filename in self._removed:
+                    continue
                 z.writestr(info, overrides.get(info.filename, data))
             for name, data in self._added.items():
-                if name not in self._entry_names:
+                if name not in self._entry_names and name not in self._removed:
                     z.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
         return buf.getvalue()
 

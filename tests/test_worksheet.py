@@ -169,6 +169,25 @@ def test_move_region_rejects_invalid_moves():
     assert not ws.dirty
 
 
+def test_delete_header_and_footer_region(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    header_id = ws.header_regions()[0]["region_id"]
+    footer_id = ws.footer_regions()[0]["region_id"]
+    ws.delete_header_region(header_id)
+    assert ws.header_regions() == []
+    ws.delete_footer_region(footer_id)
+    assert ws.footer_regions() == []
+    saved = _saved(ws, tmp_path)
+    assert b"<region" not in saved["mathcad/header.xml"].split(b"<regions", 1)[1]
+    assert b"FlowDocument27.XamlPackage" not in saved["mathcad/_rels/header.xml.rels"]
+    assert "mathcad/xaml/FlowDocument27.XamlPackage" not in saved
+    reopened = Worksheet.open(str(tmp_path / "out.mcdx"))
+    assert reopened.header_regions() == []
+    with pytest.raises(KeyError):
+        reopened.delete_header_region("999")
+    assert not reopened.dirty
+
+
 def test_add_text_changes_only_worksheet_and_adds_package(tmp_path):
     ws = Worksheet.open(SAMPLE)
     rid = ws.add_text("A new text region", after="11")

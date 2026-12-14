@@ -43,8 +43,9 @@ async def test_tools_are_listed():
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
             "add_text", "move_region", "delete_region", "check_math", "notation_help",
             "save_worksheet", "close_worksheet", "list_open_worksheets", "reopen_worksheet",
-            "read_header", "set_header_text", "add_header_text", "read_footer", "set_footer_text",
-            "add_footer_text", "verify_in_prime", "reload_in_prime", "export_pdf", "export_xps",
+            "read_header", "set_header_text", "add_header_text", "delete_header_region",
+            "read_footer", "set_footer_text", "add_footer_text", "delete_footer_region",
+            "verify_in_prime", "reload_in_prime", "export_pdf", "export_xps",
             "recalculate_in_prime"} <= names
 
 
@@ -153,6 +154,22 @@ async def test_move_region(sheet):
     region = (await call("read_region", path=sheet, region_id="0")).structured_content
     assert float(region["attributes"]["top"]) == 120
     assert float(region["attributes"]["left"]) == 30
+
+
+async def test_delete_header_and_footer_region(sheet, tmp_path):
+    header = (await call("read_header", path=sheet)).structured_content["regions"]
+    footer = (await call("read_footer", path=sheet)).structured_content["regions"]
+    assert header and footer
+    assert not (await call("delete_header_region", path=sheet,
+                           region_id=header[0]["region_id"])).is_error
+    assert not (await call("delete_footer_region", path=sheet,
+                           region_id=footer[0]["region_id"])).is_error
+    assert (await call("read_header", path=sheet)).structured_content["regions"] == []
+    assert (await call("read_footer", path=sheet)).structured_content["regions"] == []
+    out = tmp_path / "out.mcdx"
+    await call("save_worksheet", path=sheet, out_path=str(out))
+    ws = Worksheet.open(str(out))
+    assert ws.header_regions() == [] and ws.footer_regions() == []
 
 
 async def test_add_text(sheet, tmp_path):

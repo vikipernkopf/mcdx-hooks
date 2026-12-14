@@ -28,8 +28,8 @@ from math_notation import mathml_to_string, string_to_mathml
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
 read_region / edit_math / edit_text / add_math / add_text / move_region / delete_region -> save_worksheet.
-Header text: read_header / set_header_text / add_header_text.
-Footer text: read_footer / set_footer_text / add_footer_text.
+Header text: read_header / set_header_text / add_header_text / delete_header_region.
+Footer text: read_footer / set_footer_text / add_footer_text / delete_footer_region.
 Math is written in a text notation (call notation_help); check_math validates a
 string without changing anything. Edits stay in memory until save_worksheet.
 Prime renumbers region ids when it saves a file, so re-list regions after reopening."""
@@ -370,6 +370,24 @@ def delete_region(path: str, region_id: str) -> Deleted:
     can't be deleted on its own."""
     ws = _sheet(path)
     _run(ws.delete, region_id)
+    return {"deleted": region_id, "dirty": ws.dirty}
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+def delete_header_region(path: str, region_id: str) -> Deleted:
+    """Delete a text region from the page header (its XAML package and
+    relationship are removed too)."""
+    ws = _sheet(path)
+    _run(ws.delete_header_region, region_id)
+    return {"deleted": region_id, "dirty": ws.dirty}
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+def delete_footer_region(path: str, region_id: str) -> Deleted:
+    """Delete a text region from the page footer (its XAML package and
+    relationship are removed too)."""
+    ws = _sheet(path)
+    _run(ws.delete_footer_region, region_id)
     return {"deleted": region_id, "dirty": ws.dirty}
 
 
