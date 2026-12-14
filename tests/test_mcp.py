@@ -41,7 +41,8 @@ async def test_tools_are_listed():
     async with Client(mcdx_mcp.server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
-            "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet"} <= names
+            "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet",
+            "read_header", "set_header_text", "read_footer", "set_footer_text"} <= names
 
 
 async def test_open_list_read(sheet):
@@ -104,6 +105,16 @@ async def test_close_refuses_unsaved_changes(sheet):
     # reopened from disk: the discarded edit is gone
     region = (await call("read_region", path=sheet, region_id="11")).structured_content
     assert region["math_string"] == "N := [[33.18], [0]]"
+
+
+async def test_footer_read_and_edit(sheet, tmp_path):
+    header = (await call("read_footer", path=sheet)).structured_content
+    assert header["regions"][0]["text"] == ""
+    edited = (await call("set_footer_text", path=sheet, text="Footer text")).structured_content
+    assert edited["regions"][0]["text"] == "Footer text"
+    out = tmp_path / "out.mcdx"
+    await call("save_worksheet", path=sheet, out_path=str(out))
+    assert Worksheet.open(str(out)).footer_regions()[0]["text"] == "Footer text"
 
 
 async def test_stdio_server_answers(sheet):

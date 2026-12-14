@@ -39,6 +39,8 @@ from mcdx_xaml import text_lookup
 
 WORKSHEET_XML = "mathcad/worksheet.xml"
 HEADER_XML = "mathcad/header.xml"
+FOOTER_XML = "mathcad/footer.xml"
+PAGE_PARTS = {"header": HEADER_XML, "footer": FOOTER_XML}
 
 # Placement of new regions, in Prime's units (1/96 inch).
 NEW_REGION_GAP = 10.0
@@ -61,9 +63,12 @@ class Worksheet:
         self._originals: Dict[str, Optional[etree._Element]] = {}
         parts = {info.filename: d for info, d in entries}
         self._text_lookup = text_lookup(parts.get)
-        header = parts.get(HEADER_XML)
-        self._header_root = parse_xml(header) if header is not None else None
-        self._header_modified = False
+        self._part_roots: Dict[str, Optional[etree._Element]] = {}
+        self._part_modified: Dict[str, bool] = {}
+        for part, name in PAGE_PARTS.items():
+            part_data = parts.get(name)
+            self._part_roots[part] = parse_xml(part_data) if part_data is not None else None
+            self._part_modified[part] = False
         self._max_id = max((int(r.get("region-id")) for r in all_regions(root)
                             if (r.get("region-id") or "").isdigit()), default=-1)
         self._modified = False  # tree differs from the file that was opened
@@ -208,18 +213,18 @@ class Worksheet:
         self._modified = True
         self.dirty = True
 
-    # -- header -----------------------------------------------------------
+    # -- header / footer --------------------------------------------------
 
-    def _header_text_regions(self) -> List[etree._Element]:
-        if self._header_root is None:
+    def _part_text_regions(self, part: str) -> List[etree._Element]:
+        root = self._part_roots.get(part)
+        if root is None:
             return []
-        return [r for r in self._header_root.iter(_ws("region"))
+        return [r for r in root.iter(_ws("region"))
                 if r.find(_ws("text")) is not None]
 
-    def header_regions(self) -> List[Dict[str, Any]]:
-        """Text regions in the page header, in document order."""
+    def _part_regions(self, part: str) -> List[Dict[str, Any]]:
         result = []
-        for region in self._header_text_regions():
+        for region in self._part_text_regions(part):
             text_el = region.find(_ws("text"))
             fd = text_el.find(f"{{{XAML_NS}}}FlowDocument")
             result.append({
@@ -228,17 +233,16 @@ class Worksheet:
             })
         return result
 
-    def set_header_text(self, text: str, region_id: Optional[str] = None) -> str:
-        """Replace a header region's text (default: the first one). Returns its id."""
-        regions = self._header_text_regions()
+    def _set_part_text(self, part: str, text: str, region_id: Optional[str] = None) -> str:
+        regions = self._part_text_regions(part)
         if not regions:
-            raise ValueError("this file has no text region in the header")
+            raise ValueError(f"this file has no text region in the {part}")
         if region_id is None:
             region = regions[0]
         else:
             region = next((r for r in regions if r.get("region-id") == str(region_id)), None)
             if region is None:
-                raise KeyError(f"no header region with id {region_id!r}")
+                raise KeyError(f"no {part} region with id {region_id!r}")
         text_el = region.find(_ws("text"))
         fd = text_el.find(f"{{{XAML_NS}}}FlowDocument")
         new_fd = _make_xaml_flowdoc(text, dict(fd.attrib) if fd is not None else None)
@@ -246,30 +250,47 @@ class Worksheet:
             text_el.replace(fd, new_fd)
         else:
             text_el.insert(0, new_fd)
-        self._header_modified = True
+        self._part_modified[part] = True
         self.dirty = True
         return region.get("region-id")
+
+    def header_regions(self) -> List[Dict[str, Any]]:
+        """Text regions in the page header, in document order."""
+        return self._part_regions("header")
+
+    def set_header_text(self, text: str, region_id: Optional[str] = None) -> str:
+        """Replace a header region's text (default: the first one). Returns its id."""
+        return self._set_part_text("header", text, region_id)
+
+    def footer_regions(self) -> List[Dict[str, Any]]:
+        """Text regions in the page footer, in document order."""
+        return self._part_regions("footer")
+
+    def set_footer_text(self, text: str, region_id: Optional[str] = None) -> str:
+        """Replace a footer region's text (default: the first one). Returns its id."""
+        return self._set_part_text("footer", text, region_id)
 
     # -- saving -----------------------------------------------------------
 
     def to_bytes(self) -> bytes:
         """The .mcdx file as bytes."""
-        if not (self._modified or self._header_modified):
+        if not (self._modified or any(self._part_modified.values())):
             return self._data
         worksheet = None
         if self._modified:
             root = worksheet_root(copy.deepcopy(self._root), plain_attrs(self._root))
             worksheet = to_xml_bytes(root, declaration=False, pretty=False)
-        header = None
-        if self._header_modified and self._header_root is not None:
-            header = to_xml_bytes(self._header_root, declaration=False, pretty=False)
+        rewritten = {}
+        for part, name in PAGE_PARTS.items():
+            if self._part_modified[part] and self._part_roots.get(part) is not None:
+                rewritten[name] = to_xml_bytes(self._part_roots[part], declaration=False, pretty=False)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             for info, data in self._entries:
                 if info.filename == WORKSHEET_XML and worksheet is not None:
                     data = worksheet
-                elif info.filename == HEADER_XML and header is not None:
-                    data = header
+                elif info.filename in rewritten:
+                    data = rewritten[info.filename]
                 z.writestr(info, data)
         return buf.getvalue()
 

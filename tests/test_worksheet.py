@@ -230,3 +230,46 @@ def test_edit_keeps_original_labels_and_labels_new_names(tmp_path):
     ws2 = Worksheet.open(SAMPLE)
     ws2.set_math("11", "N := [[1], [0]]")  # same name keeps its original label
     assert _id_labels(ws2, tmp_path, "11") == [("N", "VARIABLE")]
+
+
+def test_header_and_footer_regions():
+    ws = Worksheet.open(SAMPLE)
+    header = ws.header_regions()
+    footer = ws.footer_regions()
+    assert len(header) == 1 and header[0]["text"] == ""
+    assert len(footer) == 1 and footer[0]["text"] == ""
+    assert all(r["region_id"] for r in header + footer)
+
+
+def test_set_footer_text_changes_only_footer(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.set_footer_text("Confidential - page footer")
+    assert ws.dirty
+    saved = _saved(ws, tmp_path)
+    original = read_zip(SAMPLE)
+    assert saved[WORKSHEET] == original[WORKSHEET]
+    assert saved["mathcad/header.xml"] == original["mathcad/header.xml"]
+    assert saved["mathcad/footer.xml"] != original["mathcad/footer.xml"]
+    assert ws.footer_regions()[0]["text"] == "Confidential - page footer"
+
+
+def test_set_header_text_changes_only_header(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.set_header_text("Date: 2026-12-14")
+    saved = _saved(ws, tmp_path)
+    original = read_zip(SAMPLE)
+    assert saved[WORKSHEET] == original[WORKSHEET]
+    assert saved["mathcad/footer.xml"] == original["mathcad/footer.xml"]
+    assert saved["mathcad/header.xml"] != original["mathcad/header.xml"]
+    assert ws.header_regions()[0]["text"] == "Date: 2026-12-14"
+
+
+def test_header_and_footer_region_selection():
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.footer_regions()[0]["region_id"]
+    assert ws.set_footer_text("right footer", region_id=rid) == rid
+    assert ws.footer_regions()[0]["text"] == "right footer"
+    with pytest.raises(KeyError):
+        ws.set_footer_text("x", region_id="999")
+    with pytest.raises(KeyError):
+        ws.set_header_text("x", region_id="999")
