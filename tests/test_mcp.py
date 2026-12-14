@@ -42,7 +42,8 @@ async def test_tools_are_listed():
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
             "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet",
-            "read_header", "set_header_text", "read_footer", "set_footer_text"} <= names
+            "read_header", "set_header_text", "add_header_text", "read_footer", "set_footer_text",
+            "add_footer_text"} <= names
 
 
 async def test_open_list_read(sheet):
@@ -115,6 +116,19 @@ async def test_footer_read_and_edit(sheet, tmp_path):
     out = tmp_path / "out.mcdx"
     await call("save_worksheet", path=sheet, out_path=str(out))
     assert Worksheet.open(str(out)).footer_regions()[0]["text"] == "Footer text"
+
+
+async def test_add_header_and_footer_text(sheet, tmp_path):
+    added = (await call("add_header_text", path=sheet, text="New header")).structured_content
+    assert added["region_id"]
+    assert added["regions"][-1]["text"] == "New header"
+    added_f = (await call("add_footer_text", path=sheet, text="New footer")).structured_content
+    assert added_f["regions"][-1]["text"] == "New footer"
+    out = tmp_path / "out.mcdx"
+    await call("save_worksheet", path=sheet, out_path=str(out))
+    ws = Worksheet.open(str(out))
+    assert [r["text"] for r in ws.header_regions()] == ["", "New header"]
+    assert [r["text"] for r in ws.footer_regions()] == ["", "New footer"]
 
 
 async def test_stdio_server_answers(sheet):

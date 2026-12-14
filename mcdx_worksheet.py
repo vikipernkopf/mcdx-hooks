@@ -19,6 +19,7 @@ import copy
 import io
 import os
 import tempfile
+import uuid
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -41,6 +42,10 @@ WORKSHEET_XML = "mathcad/worksheet.xml"
 HEADER_XML = "mathcad/header.xml"
 FOOTER_XML = "mathcad/footer.xml"
 PAGE_PARTS = {"header": HEADER_XML, "footer": FOOTER_XML}
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+FLOWDOC_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument"
+XAML_ENTRY_REL_TYPE = "http://schemas.microsoft.com/wpf/2005/10/xaml/entry"
+XAML_PACKAGE_NAMES = ("mathcad/xaml/FlowDocument{N}.XamlPackage",)
 
 # Placement of new regions, in Prime's units (1/96 inch).
 NEW_REGION_GAP = 10.0
@@ -69,6 +74,9 @@ class Worksheet:
             part_data = parts.get(name)
             self._part_roots[part] = parse_xml(part_data) if part_data is not None else None
             self._part_modified[part] = False
+        self._entry_names = {info.filename for info, _ in entries}
+        self._overrides: Dict[str, bytes] = {}
+        self._added: Dict[str, bytes] = {}
         self._max_id = max((int(r.get("region-id")) for r in all_regions(root)
                             if (r.get("region-id") or "").isdigit()), default=-1)
         self._modified = False  # tree differs from the file that was opened
@@ -270,28 +278,191 @@ class Worksheet:
         """Replace a footer region's text (default: the first one). Returns its id."""
         return self._set_part_text("footer", text, region_id)
 
+    def _part_default_flowdoc_attrs(self, root: etree._Element) -> Dict[str, str]:
+        for fd in root.iter(f"{{{XAML_NS}}}FlowDocument"):
+            return dict(fd.attrib)
+        return {
+            "FontFamily": "Tahoma", "FontStyle": "Normal", "FontWeight": "Normal",
+            "FontSize": "14.6666666666667", "Foreground": "#FF000000",
+            "Background": "#00FFFFFF", "TextAlignment": "Left",
+            "{http://www.w3.org/XML/1998/namespace}lang": "en-us",
+            "Typography.Variants": "Normal",
+        }
+
+    def _next_global_region_id(self) -> str:
+        ids = []
+        roots = [self._root] + [r for r in self._part_roots.values() if r is not None]
+        for root in roots:
+            for region in root.iter(_ws("region")):
+                rid = region.get("region-id") or ""
+                if rid.isdigit():
+                    ids.append(int(rid))
+        return str(max(ids, default=-1) + 1)
+
+    def _next_xaml_number(self) -> int:
+        nums = []
+        for name in list(self._entry_names) + list(self._added):
+            base = name.rsplit("/", 1)[-1]
+            if base.startswith("FlowDocument") and base.endswith(".XamlPackage"):
+                digits = base[len("FlowDocument"):-len(".XamlPackage")]
+                if digits.isdigit():
+                    nums.append(int(digits))
+        return max(nums, default=-1) + 1
+
+    def _file_bytes(self, name: str) -> Optional[bytes]:
+        if name in self._overrides:
+            return self._overrides[name]
+        if name in self._added:
+            return self._added[name]
+        for info, data in self._entries:
+            if info.filename == name:
+                return data
+        return None
+
+    def _template_xaml_package(self) -> Optional[bytes]:
+        for name in list(self._entry_names) + list(self._added):
+            if name.startswith("mathcad/xaml/FlowDocument") and name.endswith(".XamlPackage"):
+                data = self._file_bytes(name)
+                if data is not None:
+                    return data
+        return None
+
+    def _make_xaml_package(self, text: str) -> bytes:
+        """Build a FlowDocument XamlPackage containing one paragraph of text."""
+        template = self._template_xaml_package()
+        section = None
+        rels_xml = None
+        types_xml = None
+        if template is not None:
+            try:
+                with zipfile.ZipFile(io.BytesIO(template)) as z:
+                    names = set(z.namelist())
+                    if "Xaml/Document.xaml" in names:
+                        section = parse_xml(z.read("Xaml/Document.xaml"))
+                    if "_rels/.rels" in names:
+                        rels_xml = z.read("_rels/.rels")
+                    if "[Content_Types].xml" in names:
+                        types_xml = z.read("[Content_Types].xml")
+            except zipfile.BadZipFile:
+                section = None
+        if section is None:
+            section = etree.Element(f"{{{XAML_NS}}}Section",
+                                    nsmap={None: XAML_NS})
+            section.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        paragraph = None
+        for child in list(section):
+            if etree.QName(child).localname == "Paragraph":
+                paragraph = child
+                break
+            section.remove(child)
+        if paragraph is None:
+            paragraph = etree.SubElement(section, f"{{{XAML_NS}}}Paragraph")
+        else:
+            for child in list(paragraph):
+                paragraph.remove(child)
+        run = etree.SubElement(paragraph, f"{{{XAML_NS}}}Run")
+        run.set("style", "Normal")
+        run.text = text
+        if rels_xml is None:
+            root = etree.Element(f"{{{REL_NS}}}Relationships", nsmap={None: REL_NS})
+            rel = etree.SubElement(root, f"{{{REL_NS}}}Relationship")
+            rel.set("Type", XAML_ENTRY_REL_TYPE)
+            rel.set("Target", "/Xaml/Document.xaml")
+            rel.set("Id", "R" + uuid.uuid4().hex[:16])
+            rels_xml = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+        if types_xml is None:
+            types_xml = (b'<?xml version="1.0" encoding="utf-8"?>'
+                         b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                         b'<Default Extension="xaml" ContentType="application/vnd.ms-wpf.xaml+xml" />'
+                         b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />'
+                         b'</Types>')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Xaml/Document.xaml",
+                       etree.tostring(section, xml_declaration=False, encoding="UTF-8"))
+            z.writestr("_rels/.rels", rels_xml)
+            z.writestr("[Content_Types].xml", types_xml)
+        return buf.getvalue()
+
+    def _add_flowdoc_relationship(self, part: str, item_id: str, target: str) -> None:
+        rels_name = f"mathcad/_rels/{part}.xml.rels"
+        data = self._file_bytes(rels_name)
+        if data is not None:
+            root = parse_xml(data)
+        else:
+            root = etree.Element(f"{{{REL_NS}}}Relationships", nsmap={None: REL_NS})
+        rel = etree.SubElement(root, f"{{{REL_NS}}}Relationship")
+        rel.set("Type", FLOWDOC_REL_TYPE)
+        rel.set("Target", target)
+        rel.set("Id", item_id)
+        rels_xml = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+        if rels_name in self._entry_names:
+            self._overrides[rels_name] = rels_xml
+        else:
+            self._added[rels_name] = rels_xml
+
+    def _add_part_text(self, part: str, text: str) -> str:
+        root = self._part_roots.get(part)
+        if root is None:
+            raise ValueError(f"this file has no {part} part")
+        regions_el = root.find(_ws("regions"))
+        if regions_el is None:
+            regions_el = etree.SubElement(root, _ws("regions"))
+        new_id = self._next_global_region_id()
+        existing = list(root.iter(_ws("region")))
+        if existing:
+            top = max(float(r.get("top", "0") or 0) + float(r.get("actualHeight", "0") or 0)
+                      for r in existing) + 10.0
+        else:
+            top = 38.400000000000006
+        n = self._next_xaml_number()
+        xaml_name = f"mathcad/xaml/FlowDocument{n}.XamlPackage"
+        self._added[xaml_name] = self._make_xaml_package(text)
+        item_id = "R" + uuid.uuid4().hex[:16]
+        self._add_flowdoc_relationship(part, item_id, f"/mathcad/xaml/FlowDocument{n}.XamlPackage")
+        attrs = self._part_default_flowdoc_attrs(root)
+        region = etree.SubElement(regions_el, _ws("region"))
+        region.set("region-id", new_id)
+        region.set("width", "200")
+        region.set("actualWidth", "200")
+        region.set("actualHeight", "19.703333333333333")
+        region.set("top", repr(top))
+        region.set("left", "0")
+        text_el = etree.SubElement(region, _ws("text"))
+        text_el.set("item-idref", item_id)
+        text_el.append(_make_xaml_flowdoc(text, attrs))
+        self._part_modified[part] = True
+        self.dirty = True
+        return new_id
+
+    def add_header_text(self, text: str) -> str:
+        """Add a text region to the page header and return its id."""
+        return self._add_part_text("header", text)
+
+    def add_footer_text(self, text: str) -> str:
+        """Add a text region to the page footer and return its id."""
+        return self._add_part_text("footer", text)
+
     # -- saving -----------------------------------------------------------
 
     def to_bytes(self) -> bytes:
         """The .mcdx file as bytes."""
-        if not (self._modified or any(self._part_modified.values())):
+        if not (self._modified or any(self._part_modified.values()) or self._overrides or self._added):
             return self._data
-        worksheet = None
+        overrides = dict(self._overrides)
         if self._modified:
             root = worksheet_root(copy.deepcopy(self._root), plain_attrs(self._root))
-            worksheet = to_xml_bytes(root, declaration=False, pretty=False)
-        rewritten = {}
+            overrides[WORKSHEET_XML] = to_xml_bytes(root, declaration=False, pretty=False)
         for part, name in PAGE_PARTS.items():
             if self._part_modified[part] and self._part_roots.get(part) is not None:
-                rewritten[name] = to_xml_bytes(self._part_roots[part], declaration=False, pretty=False)
+                overrides[name] = to_xml_bytes(self._part_roots[part], declaration=False, pretty=False)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             for info, data in self._entries:
-                if info.filename == WORKSHEET_XML and worksheet is not None:
-                    data = worksheet
-                elif info.filename in rewritten:
-                    data = rewritten[info.filename]
-                z.writestr(info, data)
+                z.writestr(info, overrides.get(info.filename, data))
+            for name, data in self._added.items():
+                if name not in self._entry_names:
+                    z.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
         return buf.getvalue()
 
     def save(self, out_path: Optional[str] = None, overwrite: bool = False) -> str:

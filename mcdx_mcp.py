@@ -28,7 +28,8 @@ from math_notation import mathml_to_string, string_to_mathml
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
 read_region / edit_math / edit_text / add_math / delete_region -> save_worksheet.
-Header text: read_header / set_header_text. Footer text: read_footer / set_footer_text.
+Header text: read_header / set_header_text / add_header_text.
+Footer text: read_footer / set_footer_text / add_footer_text.
 Math is written in a text notation (call notation_help); check_math validates a
 string without changing anything. Edits stay in memory until save_worksheet.
 Prime renumbers region ids when it saves a file, so re-list regions after reopening."""
@@ -124,6 +125,13 @@ class HeaderRegion(TypedDict):
 
 
 class Header(TypedDict):
+    path: str
+    regions: List[HeaderRegion]
+    dirty: bool
+
+
+class HeaderAdded(TypedDict):
+    region_id: str
     path: str
     regions: List[HeaderRegion]
     dirty: bool
@@ -254,6 +262,15 @@ def set_header_text(path: str, text: str, region_id: Optional[str] = None) -> He
     return {"path": _key(path), "regions": ws.header_regions(), "dirty": ws.dirty}
 
 
+@server.tool(annotations=EDIT)
+def add_header_text(path: str, text: str) -> HeaderAdded:
+    """Add a new text region to the page header (also works when the header
+    has no text region yet). Returns the new region's id."""
+    ws = _sheet(path)
+    rid = _run(ws.add_header_text, text)
+    return {"region_id": rid, "path": _key(path), "regions": ws.header_regions(), "dirty": ws.dirty}
+
+
 @server.tool(annotations=READ_ONLY)
 def read_footer(path: str) -> Header:
     """Text regions in the page footer, in document order."""
@@ -268,6 +285,15 @@ def set_footer_text(path: str, text: str, region_id: Optional[str] = None) -> He
     ws = _sheet(path)
     _run(ws.set_footer_text, text, region_id)
     return {"path": _key(path), "regions": ws.footer_regions(), "dirty": ws.dirty}
+
+
+@server.tool(annotations=EDIT)
+def add_footer_text(path: str, text: str) -> HeaderAdded:
+    """Add a new text region to the page footer (also works when the footer
+    has no text region yet). Returns the new region's id."""
+    ws = _sheet(path)
+    rid = _run(ws.add_footer_text, text)
+    return {"region_id": rid, "path": _key(path), "regions": ws.footer_regions(), "dirty": ws.dirty}
 
 
 @server.tool(annotations=EDIT)

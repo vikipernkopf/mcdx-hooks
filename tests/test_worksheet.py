@@ -273,3 +273,41 @@ def test_header_and_footer_region_selection():
         ws.set_footer_text("x", region_id="999")
     with pytest.raises(KeyError):
         ws.set_header_text("x", region_id="999")
+
+
+def _strip_part_text(src, dst, part):
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == f"mathcad/{part}.xml":
+                root = etree.fromstring(data)
+                for region in list(root.iter(f"{{{WS_NS}}}region")):
+                    if region.find(f"{{{WS_NS}}}text") is not None:
+                        region.getparent().remove(region)
+                data = etree.tostring(root)
+            zout.writestr(info, data)
+
+
+def test_add_header_text_when_header_has_no_text_region(tmp_path):
+    src = tmp_path / "noheader.mcdx"
+    _strip_part_text(SAMPLE, src, "header")
+    ws = Worksheet.open(str(src))
+    assert ws.header_regions() == []
+    with pytest.raises(ValueError, match="no text region"):
+        ws.set_header_text("x")
+    rid = ws.add_header_text("Added header")
+    assert ws.header_regions() == [{"region_id": rid, "text": "Added header"}]
+    out = tmp_path / "out.mcdx"
+    ws.save(str(out))
+    assert Worksheet.open(str(out)).header_regions() == [{"region_id": rid, "text": "Added header"}]
+
+
+def test_add_footer_text_adds_region_beside_existing(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.add_footer_text("Second footer")
+    regions = ws.footer_regions()
+    assert len(regions) == 2
+    assert regions[-1] == {"region_id": rid, "text": "Second footer"}
+    saved = _saved(ws, tmp_path)
+    assert saved[WORKSHEET] == read_zip(SAMPLE)[WORKSHEET]
+    assert b"Second footer" in saved["mathcad/footer.xml"]
