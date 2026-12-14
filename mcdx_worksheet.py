@@ -38,6 +38,7 @@ from mcdx_utils import WS_NS, XAML_NS, parse_xml, to_xml_bytes
 from mcdx_xaml import text_lookup
 
 WORKSHEET_XML = "mathcad/worksheet.xml"
+HEADER_XML = "mathcad/header.xml"
 
 # Placement of new regions, in Prime's units (1/96 inch).
 NEW_REGION_GAP = 10.0
@@ -60,6 +61,9 @@ class Worksheet:
         self._originals: Dict[str, Optional[etree._Element]] = {}
         parts = {info.filename: d for info, d in entries}
         self._text_lookup = text_lookup(parts.get)
+        header = parts.get(HEADER_XML)
+        self._header_root = parse_xml(header) if header is not None else None
+        self._header_modified = False
         self._max_id = max((int(r.get("region-id")) for r in all_regions(root)
                             if (r.get("region-id") or "").isdigit()), default=-1)
         self._modified = False  # tree differs from the file that was opened
@@ -204,18 +208,69 @@ class Worksheet:
         self._modified = True
         self.dirty = True
 
+    # -- header -----------------------------------------------------------
+
+    def _header_text_regions(self) -> List[etree._Element]:
+        if self._header_root is None:
+            return []
+        return [r for r in self._header_root.iter(_ws("region"))
+                if r.find(_ws("text")) is not None]
+
+    def header_regions(self) -> List[Dict[str, Any]]:
+        """Text regions in the page header, in document order."""
+        result = []
+        for region in self._header_text_regions():
+            text_el = region.find(_ws("text"))
+            fd = text_el.find(f"{{{XAML_NS}}}FlowDocument")
+            result.append({
+                "region_id": region.get("region-id"),
+                "text": "".join(fd.itertext()) if fd is not None else "",
+            })
+        return result
+
+    def set_header_text(self, text: str, region_id: Optional[str] = None) -> str:
+        """Replace a header region's text (default: the first one). Returns its id."""
+        regions = self._header_text_regions()
+        if not regions:
+            raise ValueError("this file has no text region in the header")
+        if region_id is None:
+            region = regions[0]
+        else:
+            region = next((r for r in regions if r.get("region-id") == str(region_id)), None)
+            if region is None:
+                raise KeyError(f"no header region with id {region_id!r}")
+        text_el = region.find(_ws("text"))
+        fd = text_el.find(f"{{{XAML_NS}}}FlowDocument")
+        new_fd = _make_xaml_flowdoc(text, dict(fd.attrib) if fd is not None else None)
+        if fd is not None:
+            text_el.replace(fd, new_fd)
+        else:
+            text_el.insert(0, new_fd)
+        self._header_modified = True
+        self.dirty = True
+        return region.get("region-id")
+
     # -- saving -----------------------------------------------------------
 
     def to_bytes(self) -> bytes:
         """The .mcdx file as bytes."""
-        if not self._modified:
+        if not (self._modified or self._header_modified):
             return self._data
-        root = worksheet_root(copy.deepcopy(self._root), plain_attrs(self._root))
-        worksheet = to_xml_bytes(root, declaration=False, pretty=False)
+        worksheet = None
+        if self._modified:
+            root = worksheet_root(copy.deepcopy(self._root), plain_attrs(self._root))
+            worksheet = to_xml_bytes(root, declaration=False, pretty=False)
+        header = None
+        if self._header_modified and self._header_root is not None:
+            header = to_xml_bytes(self._header_root, declaration=False, pretty=False)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             for info, data in self._entries:
-                z.writestr(info, worksheet if info.filename == WORKSHEET_XML else data)
+                if info.filename == WORKSHEET_XML and worksheet is not None:
+                    data = worksheet
+                elif info.filename == HEADER_XML and header is not None:
+                    data = header
+                z.writestr(info, data)
         return buf.getvalue()
 
     def save(self, out_path: Optional[str] = None, overwrite: bool = False) -> str:

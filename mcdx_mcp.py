@@ -28,6 +28,7 @@ from math_notation import mathml_to_string, string_to_mathml
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
 read_region / edit_math / edit_text / add_math / delete_region -> save_worksheet.
+Header text: read_header / set_header_text.
 Math is written in a text notation (call notation_help); check_math validates a
 string without changing anything. Edits stay in memory until save_worksheet.
 Prime renumbers region ids when it saves a file, so re-list regions after reopening."""
@@ -115,6 +116,17 @@ class Saved(TypedDict):
 
 class Closed(TypedDict):
     closed: str
+
+
+class HeaderRegion(TypedDict):
+    region_id: str
+    text: str
+
+
+class Header(TypedDict):
+    path: str
+    regions: List[HeaderRegion]
+    dirty: bool
 
 
 class PrimeChange(TypedDict):
@@ -216,6 +228,22 @@ def edit_text(path: str, region_id: str, text: str) -> Edited:
     ws = _sheet(path)
     _run(ws.set_text, region_id, text)
     return {"region": _summary(ws.region(region_id)), "dirty": ws.dirty}
+
+
+@server.tool(annotations=READ_ONLY)
+def read_header(path: str) -> Header:
+    """Text regions in the page header, in document order."""
+    ws = _sheet(path)
+    return {"path": _key(path), "regions": ws.header_regions(), "dirty": ws.dirty}
+
+
+@server.tool(annotations=EDIT)
+def set_header_text(path: str, text: str, region_id: Optional[str] = None) -> Header:
+    """Replace a header region's text (default: the first header region).
+    The region keeps its font and layout attributes."""
+    ws = _sheet(path)
+    _run(ws.set_header_text, text, region_id)
+    return {"path": _key(path), "regions": ws.header_regions(), "dirty": ws.dirty}
 
 
 @server.tool(annotations=EDIT)
