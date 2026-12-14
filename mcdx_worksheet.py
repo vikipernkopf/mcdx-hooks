@@ -233,6 +233,40 @@ class Worksheet:
         self._touch()
         return new_id
 
+    def move(self, rid: str, after: Optional[str] = None, before: Optional[str] = None,
+             top: Optional[float] = None, left: Optional[float] = None) -> None:
+        """Move a top-level region in document order and/or to new coordinates.
+
+        ``after`` / ``before`` move it next to another top-level region (an
+        inline-math anchor is resolved to its text region). ``top`` / ``left``
+        set the layout position (Prime's units, 1/96 inch).
+        """
+        if after is not None and before is not None:
+            raise ValueError("pass either after or before, not both")
+        if after is None and before is None and top is None and left is None:
+            raise ValueError("nothing to move: pass after, before, top or left")
+        region = self._find(rid)
+        if parent_region(region) is not None:
+            raise ValueError(
+                f"region {rid} is inline math inside a text region; move the text region instead"
+            )
+        if after is not None or before is not None:
+            anchor = self._find(after if after is not None else before)
+            while parent_region(anchor) is not None:
+                anchor = parent_region(anchor)
+            if anchor is region:
+                raise ValueError("cannot move a region relative to itself")
+            region.getparent().remove(region)
+            if after is not None:
+                anchor.addnext(region)
+            else:
+                anchor.addprevious(region)
+        if top is not None:
+            region.set("top", repr(float(top)))
+        if left is not None:
+            region.set("left", repr(float(left)))
+        self._touch()
+
     def _default_flowdoc_attrs(self) -> Dict[str, str]:
         return {
             "FontFamily": "Tahoma", "FontStyle": "Normal", "FontWeight": "Normal",

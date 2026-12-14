@@ -27,7 +27,7 @@ from math_notation import mathml_to_string, string_to_mathml
 
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
-read_region / edit_math / edit_text / add_math / add_text / delete_region -> save_worksheet.
+read_region / edit_math / edit_text / add_math / add_text / move_region / delete_region -> save_worksheet.
 Header text: read_header / set_header_text / add_header_text.
 Footer text: read_footer / set_footer_text / add_footer_text.
 Math is written in a text notation (call notation_help); check_math validates a
@@ -317,6 +317,18 @@ def add_math(path: str, math: str, after: Optional[str] = None) -> Added:
     ws = _sheet(path)
     rid = _run(ws.add_math, math, after)
     return {"region_id": rid, "region": _summary(ws.region(rid)), "dirty": ws.dirty}
+
+
+@server.tool(annotations=EDIT)
+def move_region(path: str, region_id: str, after: Optional[str] = None,
+                before: Optional[str] = None, top: Optional[float] = None,
+                left: Optional[float] = None) -> Edited:
+    """Move a region: set document order with ``after`` or ``before`` (next to
+    another region) and/or set its position with ``top`` / ``left`` (layout
+    units, 1/96 inch). Inline math can't be moved on its own."""
+    ws = _sheet(path)
+    _run(ws.move, region_id, after=after, before=before, top=top, left=left)
+    return {"region": _summary(ws.region(region_id)), "dirty": ws.dirty}
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))

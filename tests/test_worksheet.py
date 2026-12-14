@@ -138,6 +138,37 @@ def test_add_math_invalid_inserts_nothing():
     assert len(ws.regions()) == 27 and not ws.dirty
 
 
+def test_move_region_order_and_position(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.move("0", after="11")
+    saved = _saved(ws, tmp_path)
+    top, _parents = _layout(saved[WORKSHEET])
+    assert top[top.index("11") + 1] == "0"
+    assert top[0] != "0"
+    ws2 = Worksheet.open(SAMPLE)
+    ws2.move("11", before="0")
+    top2, _ = _layout(_saved(ws2, tmp_path, "out2.mcdx")[WORKSHEET])
+    assert top2[0] == "11"
+    ws3 = Worksheet.open(SAMPLE)
+    ws3.move("0", top=123.5, left=45)
+    region = ws3.region("0")
+    assert float(region["attributes"]["top"]) == 123.5
+    assert float(region["attributes"]["left"]) == 45
+
+
+def test_move_region_rejects_invalid_moves():
+    ws = Worksheet.open(SAMPLE)
+    with pytest.raises(ValueError, match="inline math"):
+        ws.move("15", after="0")
+    with pytest.raises(ValueError, match="itself"):
+        ws.move("0", after="0")
+    with pytest.raises(ValueError, match="not both"):
+        ws.move("0", after="11", before="14")
+    with pytest.raises(ValueError, match="nothing to move"):
+        ws.move("0")
+    assert not ws.dirty
+
+
 def test_add_text_changes_only_worksheet_and_adds_package(tmp_path):
     ws = Worksheet.open(SAMPLE)
     rid = ws.add_text("A new text region", after="11")

@@ -41,9 +41,9 @@ async def test_tools_are_listed():
     async with Client(mcdx_mcp.server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
-            "add_text", "delete_region", "check_math", "notation_help", "save_worksheet",
-            "close_worksheet", "read_header", "set_header_text", "add_header_text",
-            "read_footer", "set_footer_text", "add_footer_text"} <= names
+            "add_text", "move_region", "delete_region", "check_math", "notation_help",
+            "save_worksheet", "close_worksheet", "read_header", "set_header_text",
+            "add_header_text", "read_footer", "set_footer_text", "add_footer_text"} <= names
 
 
 async def test_open_list_read(sheet):
@@ -116,6 +116,18 @@ async def test_footer_read_and_edit(sheet, tmp_path):
     out = tmp_path / "out.mcdx"
     await call("save_worksheet", path=sheet, out_path=str(out))
     assert Worksheet.open(str(out)).footer_regions()[0]["text"] == "Footer text"
+
+
+async def test_move_region(sheet):
+    moved = (await call("move_region", path=sheet, region_id="0", after="11",
+                        top=120, left=30)).structured_content
+    assert moved["region"]["id"] == "0"
+    listed = (await call("list_regions", path=sheet)).structured_content["regions"]
+    ids = [r["id"] for r in listed]
+    assert ids[ids.index("11") + 1] == "0"
+    region = (await call("read_region", path=sheet, region_id="0")).structured_content
+    assert float(region["attributes"]["top"]) == 120
+    assert float(region["attributes"]["left"]) == 30
 
 
 async def test_add_text(sheet, tmp_path):

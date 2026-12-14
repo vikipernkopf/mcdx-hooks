@@ -4,7 +4,42 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Converts Mathcad Prime `.mcdx` worksheets (ZIP/OPC package with XML math) into an editable `worksheet.yaml` and back. Plain Python 3.10+ scripts, dependencies `lxml` and `PyYAML` (`requirements.txt`); a `.venv/` exists in the repo root.
+Converts Mathcad Prime `.mcdx` worksheets (ZIP/OPC package with XML math) into an editable `worksheet.yaml` and back. Plain Python 3.10+ scripts, dependencies `lxml` and `PyYAML` (`requirements.txt`); this fork checkout keeps extra packages (pytest, mcp, pymupdf) in `.pylibs/` (gitignored) rather than a `.venv/`.
+
+## Fork
+
+This repository (`vikipernkopf/mcdx-hooks`) is a fork of upstream
+[`LPuehringerStudent/MCXD-Converter`](https://github.com/LPuehringerStudent/MCXD-Converter).
+The goal is to stay merge-friendly with upstream while adding a few
+fork-only tools:
+
+- **`hooks/`** — the Mathcad/Wine workflow: a save watcher that converts
+  `.mcdx` files to XML/YAML (`mcdx_watch.py`) and a PDF pipeline
+  (`mathcad-final`, `export_all.vbs`, `xps_to_pdf.py`). Its docs are in
+  `hooks/README.md`; the root `README.md` keeps upstream's text and only adds
+  a "Fork additions" pointer at the top.
+- **Extended Worksheet/MCP tools** — header and footer reading/editing
+  (`read_header`/`set_header_text`/`add_header_text`, `read_footer`/
+  `set_footer_text`/`add_footer_text`), body text creation (`add_text`),
+  region moving (`move_region`), and Mathcad Prime integration
+  (`verify_in_prime`, `reload_in_prime`).
+
+**Licensing:** the repository as a whole is AGPL-3.0 (`LICENSE`). The
+upstream converter code remains MIT; the attribution and MIT text are in
+`THIRD_PARTY_NOTICES.md`. When merging upstream changes, keep `LICENSE` as
+AGPL-3.0 and preserve `THIRD_PARTY_NOTICES.md`; if upstream adds its own
+`LICENSE` file, store it alongside as `LICENSE-MIT` (or update the notice)
+rather than overwriting the AGPL license.
+
+**Branches:** `main` is the stable, working version (pushed to GitHub);
+`dev` is for experimental work (local worktree `~/Apps/mcdx-hooks-dev`).
+Rebase `dev` on `main` when pulling in stable changes. The fork's `origin` is
+`vikipernkopf/mcdx-hooks`; the upstream clone lives at `~/Apps/MCXD-Converter`
+(remotes `origin` = upstream, `fork` = this fork).
+
+The MCP server and hooks need packages installed outside the repo metadata:
+`pip install --target .pylibs mcp pymupdf` (and `pytest` for tests) and run
+with `PYTHONPATH=.pylibs`.
 
 ## Commands
 
@@ -30,10 +65,10 @@ Three modules, flat layout:
 
 - `mcdx_utils.py` — Mathcad/OPC namespace map (`NS`, `WORKSHEET_NSMAP`, `MATH_NS`, `WS_NS`, `XAML_NS`), XML parse/serialize, ZIP extract/create.
 - `mcdx_regions.py` — region-level XML logic: `region_to_dict` (region → YAML dict), `dict_to_region` (dict → region, verbatim where unedited), `math_from_string`, `RepackError`, `worksheet_root` (namespace-safe root builder).
-- `mcdx_worksheet.py` — `Worksheet`: in-memory read/edit API (`open`, `regions`, `set_math`, `set_text`, `add_math`, `delete`, `save`). Holds ZIP entries in original order; unedited save returns the original bytes; per-region first-seen math kept in `_originals` for label transfer.
-- `mcdx_xaml.py` — text of text regions. Prime keeps it in `mathcad/xaml/*.XamlPackage` (linked via `item-idref` → `worksheet.xml.rels`); the worksheet `FlowDocument` is an empty placeholder. Prime 12 uses the placeholder if it has content, so edits go there; reads need the package (`text_lookup`).
+- `mcdx_worksheet.py` — `Worksheet`: in-memory read/edit API (`open`, `regions`, `set_math`, `set_text`, `add_math`, `add_text`, `move`, `delete`, `save`) plus page-part helpers (`header_regions`/`set_header_text`/`add_header_text`, `footer_regions`/`set_footer_text`/`add_footer_text`). Holds ZIP entries in original order; unedited save returns the original bytes; per-region first-seen math kept in `_originals` for label transfer. Header/footer parts are parsed separately in `_part_roots` and only rewritten in `to_bytes` when modified. New text regions (body/header/footer) get a globally unique region id, a generated `mathcad/xaml/FlowDocumentN.XamlPackage` (paragraph text), a `flowDocument` relationship in `mathcad/_rels/<part>.xml.rels` matching `<text item-idref>`, and are placed below existing regions in that part.
+- `mcdx_xaml.py` — text of text regions. Prime keeps it in `mathcad/xaml/*.XamlPackage` (linked via `item-idref` → `worksheet.xml.rels`); the worksheet `FlowDocument` is an empty placeholder. Prime 12 uses the placeholder if it has content, so edits go there; reads need the package (`text_lookup`). New regions created by `mcdx_worksheet` write both the package and an inline `FlowDocument`.
 - `mcdx_cli.py` — the `mcdx` command (`unpack`, `repack`, `show`, `stats`); `mcdx_converter.main` delegates to it.
-- `mcdx_mcp.py` — MCP server (`mcdx-mcp`, MCP Python SDK v2: `MCPServer`, `ToolError`; tools return `TypedDict`s so clients get structured output). Sessions: module-level `SESSIONS` dict keyed by absolute path. Tests drive it in-process with `mcp.Client(mcdx_mcp.server)` (anyio). `verify_in_prime` is registered only if `prime_check` imports; it compares math regions by document position because Prime renumbers region ids on save, and labels each difference `math` or `attributes`.
+- `mcdx_mcp.py` — MCP server (`mcdx-mcp`, MCP Python SDK v2: `MCPServer`, `ToolError`; tools return `TypedDict`s so clients get structured output). Sessions: module-level `SESSIONS` dict keyed by absolute path. Tools: `open_worksheet`, `list_regions`, `read_region`, `edit_math`, `edit_text`, `add_math`, `add_text`, `move_region`, `delete_region`, `check_math`, `notation_help`, `save_worksheet`, `close_worksheet`, header/footer tools (`read_header`, `set_header_text`, `add_header_text`, `read_footer`, `set_footer_text`, `add_footer_text`), and (when `prime_check` imports) `verify_in_prime` and `reload_in_prime`. `verify_in_prime` compares math regions by document position because Prime renumbers region ids on save, and labels each difference `math` or `attributes`; `reload_in_prime` closes the open copy in Prime (refusing unsaved changes unless `force=true`) and reopens it from disk. Tests drive it in-process with `mcp.Client(mcdx_mcp.server)` (anyio).
 - `mcdx_converter.py` — `unpack`/`repack` implementation (YAML ↔ package). Unpack extracts the whole ZIP into `assets/`, then reads only `mathcad/worksheet.xml` and turns each `<region>` into a YAML dict via `region_to_dict` (types: `math`, `text`, `plot`, `unknown`). Repack rebuilds `worksheet.xml` from YAML via `dict_to_region`, copies `assets/` verbatim and overwrites `mathcad/worksheet.xml` in the copy. Everything else in the package (results, settings, XAML FlowDocuments, rels) passes through untouched.
 - `math_notation.py` — bidirectional Mathcad MathML (`ml:` namespace) ↔ text notation, built around a dataclass AST (`Define`, `SymEval`, `Apply`, `Command`, `Eval`, …):
   - MathML → AST: `mathml_to_ast`; AST → string: `_ast_to_string` (driven by `PRECEDENCE` / `INFIX_OPS` and `_paren_if_needed`).
