@@ -91,7 +91,7 @@ PDFS=()
 if ((!MERGE_ONLY)); then
   export WINEPREFIX="$MATHCAD_PREFIX"
   export WINEDEBUG=-all
-  export PYTHONPATH="$HERE/.pylibs${PYTHONPATH:+:$PYTHONPATH}"
+  export PYTHONPATH="$HERE/.pylibs:$HERE/../.pylibs${PYTHONPATH:+:$PYTHONPATH}"
   XPS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mathcad-xps.XXXXXX")"
   MANIFEST="$XPS_TMP/manifest.txt"
   trap 'rm -rf "$XPS_TMP"' EXIT
