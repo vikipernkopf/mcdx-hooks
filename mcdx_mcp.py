@@ -176,6 +176,19 @@ class PrimeReload(TypedDict):
     seconds: float
 
 
+class Exported(TypedDict):
+    saved_to: str
+    loaded: bool
+    seconds: float
+
+
+class Recalculated(TypedDict):
+    calculated: bool
+    error: Optional[str]
+    seconds: float
+    saved_to: Optional[str]
+
+
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
 EDIT = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
@@ -488,6 +501,111 @@ if prime_check is not None:
         return {"reloaded": result.reloaded, "was_open": result.was_open,
                 "modified": result.modified, "error": result.error,
                 "seconds": round(result.seconds, 1)}
+
+    def _export_with_prime(path: str, out_path: Optional[str], overwrite: bool,
+                           fmt: str) -> Exported:
+        if not prime_check.prime_available():
+            raise ToolError("Mathcad Prime is not available (see prime_check.py for configuration)")
+        ws = _sheet(path)
+        data = ws.to_bytes()
+        key = _key(path)
+        target = _key(out_path) if out_path else os.path.splitext(key)[0] + "." + fmt
+        if os.path.exists(target) and not overwrite:
+            raise ToolError(f"{target} already exists; pass overwrite=true")
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="mcdx-export-") as tmp:
+            src = os.path.join(tmp, "worksheet.mcdx")
+            with open(src, "wb") as f:
+                f.write(data)
+            xps = os.path.join(tmp, "worksheet.xps")
+            result = prime_check.export_in_prime(src, xps)
+            if not result.loaded or not result.saved or result.error or not os.path.exists(xps):
+                raise ToolError(f"Mathcad export failed: {result.error or result.stage}")
+            fd, tmp_out = tempfile.mkstemp(dir=os.path.dirname(target) or ".", suffix="." + fmt)
+            os.close(fd)
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp_out, 0o666 & ~umask)
+            try:
+                if fmt == "pdf":
+                    try:
+                        import pymupdf
+                    except ModuleNotFoundError:
+                        import sys
+                        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pylibs"))
+                        try:
+                            import pymupdf
+                        except ModuleNotFoundError:
+                            raise ToolError("PyMuPDF not installed (pip install --target .pylibs pymupdf)") from None
+                    doc = pymupdf.open(xps)
+                    try:
+                        doc.save(tmp_out, garbage=3, deflate=True)
+                    finally:
+                        doc.close()
+                else:
+                    import shutil
+                    shutil.copyfile(xps, tmp_out)
+                os.replace(tmp_out, target)
+            except BaseException:
+                if os.path.exists(tmp_out):
+                    os.remove(tmp_out)
+                raise
+        return {"saved_to": target, "loaded": True, "seconds": round(result.seconds, 1)}
+
+    @server.tool(annotations=EDIT)
+    def export_pdf(path: str, out_path: Optional[str] = None, overwrite: bool = False) -> Exported:
+        """Recalculate the worksheet in Mathcad Prime and export it to PDF
+        (unsaved edits in the MCP session are included). Default output is next
+        to the .mcdx with a .pdf extension. Needs Prime running and PyMuPDF."""
+        return _export_with_prime(path, out_path, overwrite, "pdf")
+
+    @server.tool(annotations=EDIT)
+    def export_xps(path: str, out_path: Optional[str] = None, overwrite: bool = False) -> Exported:
+        """Recalculate the worksheet in Mathcad Prime and export it to XPS
+        (unsaved edits in the MCP session are included). Default output is next
+        to the .mcdx with a .xps extension. Needs Prime running."""
+        return _export_with_prime(path, out_path, overwrite, "xps")
+
+    @server.tool(annotations=EDIT)
+    def recalculate_in_prime(path: str, out_path: Optional[str] = None,
+                             overwrite: bool = False) -> Recalculated:
+        """Open a copy of the worksheet in Mathcad Prime and recalculate it.
+        With out_path, save Prime's recalculated .mcdx there (refuses existing
+        files unless overwrite=true). Includes unsaved MCP-session edits."""
+        if not prime_check.prime_available():
+            raise ToolError("Mathcad Prime is not available (see prime_check.py for configuration)")
+        ws = _sheet(path)
+        data = ws.to_bytes()
+        target = None
+        if out_path:
+            target = _key(out_path)
+            if os.path.exists(target) and not overwrite:
+                raise ToolError(f"{target} already exists; pass overwrite=true")
+        with tempfile.TemporaryDirectory(prefix="mcdx-recalc-") as tmp:
+            src = os.path.join(tmp, "worksheet.mcdx")
+            with open(src, "wb") as f:
+                f.write(data)
+            result = prime_check.check_in_prime(src, keep_dir=os.path.join(tmp, "prime"))
+            saved_to = None
+            if target and result.loaded and result.resaved_path:
+                os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+                fd, tmp_out = tempfile.mkstemp(dir=os.path.dirname(target) or ".", suffix=".mcdx")
+                os.close(fd)
+                try:
+                    umask = os.umask(0)
+                    os.umask(umask)
+                    os.chmod(tmp_out, 0o666 & ~umask)
+                    import shutil
+                    shutil.copyfile(result.resaved_path, tmp_out)
+                    os.replace(tmp_out, target)
+                    saved_to = target
+                except BaseException:
+                    if os.path.exists(tmp_out):
+                        os.remove(tmp_out)
+                    raise
+        calculated = bool(result.loaded and result.saved and not result.error)
+        return {"calculated": calculated, "error": result.error,
+                "seconds": round(result.seconds, 1), "saved_to": saved_to}
 
 
 def main() -> None:

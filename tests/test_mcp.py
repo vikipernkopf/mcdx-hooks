@@ -44,7 +44,8 @@ async def test_tools_are_listed():
             "add_text", "move_region", "delete_region", "check_math", "notation_help",
             "save_worksheet", "close_worksheet", "list_open_worksheets", "reopen_worksheet",
             "read_header", "set_header_text", "add_header_text", "read_footer", "set_footer_text",
-            "add_footer_text"} <= names
+            "add_footer_text", "verify_in_prime", "reload_in_prime", "export_pdf", "export_xps",
+            "recalculate_in_prime"} <= names
 
 
 async def test_open_list_read(sheet):

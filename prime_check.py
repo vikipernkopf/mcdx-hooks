@@ -215,6 +215,46 @@ def reload_in_prime(mcdx_path: str, force: bool = False, timeout: float = 120) -
     )
 
 
+def export_in_prime(mcdx_path: str, out_path: str, timeout: float = 900) -> PrimeResult:
+    """Open a temporary copy of ``mcdx_path`` in Prime, recalculate and save it
+    to ``out_path`` via SaveAs (format follows the extension: .mcdx or .xps)."""
+    dll = build_harness()
+    work = tempfile.mkdtemp(prefix="mcdx-export-")
+    src = os.path.join(work, "input.mcdx")
+    shutil.copyfile(mcdx_path, src)
+    out_path = os.path.abspath(out_path)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    if os.path.exists(out_path):
+        os.remove(out_path)
+
+    cmd = [_wine(), _dotnet_exe(), _winepath(dll), _winepath(src), _winepath(out_path)]
+    start = time.monotonic()
+    log = ""
+    report = None
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(cmd, env=_env(), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            log += f"timeout after {timeout}s\n{e.stdout or ''}{e.stderr or ''}"
+            shutil.rmtree(work, ignore_errors=True)
+            return PrimeResult(False, False, "timeout", "timeout", None, time.monotonic() - start, log)
+        log += f"[attempt {attempt + 1}, exit {proc.returncode}]\n{proc.stdout}{proc.stderr}"
+        report = _parse_report(proc.stdout + proc.stderr)
+        if report is not None:
+            break
+        time.sleep(2)
+    seconds = time.monotonic() - start
+    shutil.rmtree(work, ignore_errors=True)
+    if report is None:
+        return PrimeResult(False, False, "no result from harness", "harness", None, seconds, log)
+    saved_path = out_path if os.path.exists(out_path) else None
+    return PrimeResult(
+        bool(report.get("loaded")), bool(report.get("saved")), report.get("error"),
+        report.get("stage", ""), saved_path, seconds, log,
+    )
+
+
 def math_by_region(mcdx_path: str) -> Dict[str, bytes]:
     """Canonical XML of each region's math content, by region-id.
 
